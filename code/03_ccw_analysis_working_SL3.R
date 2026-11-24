@@ -121,7 +121,7 @@ censor_df <- as.data.table(raw_dfs$assembled_df) %>%
     icu_indication_in_ed=fifelse((!is.na(icu_indication_censor_block) & icu_indication_censor_block<=24), 1L, 0L, 0L),
     .by = hospital_block_id
   ) |>
-  fill(triage_location, in_ed_at_24hours, icu_indication_in_ed, last_block_was_ed, .direction=c('downup'), .by = hospital_block_id) |>
+  tidytable::fill(triage_location, in_ed_at_24hours, icu_indication_in_ed, last_block_was_ed, .direction=c('downup'), .by = hospital_block_id) |>
   mutate(
     #Possible Outcomes from ED: Still in ED at Hour 24, In ICU at end Hour 24, In IMC at Hour 24, Developed an ICU indication in ED, Died in ED
     triage_outcome=fcase(
@@ -138,7 +138,7 @@ censor_df <- as.data.table(raw_dfs$assembled_df) %>%
       is_first_non_ed==1, time_block),
       .by = hospital_block_id
     ) |>
-  fill(triage_location, in_ed_at_24hours, triage_outcome, triage_block, .direction=c('downup'), .by = hospital_block_id) |>
+  tidytable::fill(triage_location, in_ed_at_24hours, triage_outcome, triage_block, .direction=c('downup'), .by = hospital_block_id) |>
   select(-temp) 
 
 clone0 <- copy(censor_df)[, icu_arm:=0]
@@ -188,13 +188,13 @@ clone0 <- clone0 |>
   ) |>
   select(-temp_censor) |>
   #Create a Block Status Indicating of Clone is Adherent
-  fill(censored_reason, .direction='down', .by=hospital_block_id) |>
+  tidytable::fill(censored_reason, .direction='down', .by=hospital_block_id) |>
   mutate(
     block_status=fcase(
       time_block>=icu_indication_censor_block, 'icu_indication_in_ed',
       time_block>=triage_block & !is.na(censored_reason), censored_reason,
       time_block<=triage_block & is.na(censored_reason), 'following_strategy')) |>
-  fill(block_status, .direction='down', .by=hospital_block_id) |>
+  tidytable::fill(block_status, .direction='down', .by=hospital_block_id) |>
   #Meeting an ICU indication is not a censoring event
   mutate(
     censored=fifelse(
@@ -224,13 +224,13 @@ clone1 <- clone1 |>
   ) |>
   select(-temp_censor) |>
   #Create a Block Status Indicating of Clone is Adherent
-  fill(censored_reason, .direction='down', .by=hospital_block_id) |>
+  tidytable::fill(censored_reason, .direction='down', .by=hospital_block_id) |>
   mutate(
     block_status=fcase(
       time_block>=icu_indication_censor_block, 'icu_indication_in_ed',
       time_block>=triage_block & !is.na(censored_reason), censored_reason,
       time_block<=triage_block & is.na(censored_reason), 'following_strategy')) |>
-  fill(block_status, .direction='down', .by=hospital_block_id)  |>
+  tidytable::fill(block_status, .direction='down', .by=hospital_block_id)  |>
 #Meeting an ICU indication is not a censoring event
   mutate(
     censored=fifelse(
@@ -435,19 +435,131 @@ calc_weights$adherence_cat <- factor(
   levels = event_levels
 )
 
-table(calc_weights$adherence_cat, useNA = "ifany")
-
-#Use a One vs All Multiclass Prediction Using a SuperLearner Ensemble Method
+#Predictors
 #These are the Covariates Outlined in the DAG
 predictor_names <- c(
-  "age", "pulmonary_vasc_raw", "renal_failure_raw",
-  "liver_disease_raw", "metastatic_cancer_raw",
-  "elixhauser_index", "first_hospital_id", "year",
+  #Fixed covariates
+  "age", "year",
+  "first_hospital_id", "first_hospital_type",
+  "first_niv_device",
+  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer",
+  "elixhauser_index", "elixhauser_count",
+  
+  #Time since baseline
+  "time_block",
+  
+  #Code status and respiratory device
+  "code_status_category", "code_status_category_lag1", "code_status_category_lag2",
+  "device_category",      "device_category_lag1",      "device_category_lag2",
+  
+  #Vitals
   "avg_temp", "avg_temp_lag1", "avg_temp_lag2",
-  "time_block", "code_status_category"
+  "avg_map",  "avg_map_lag1",  "avg_map_lag2",
+  "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
+  
+  #Labs 
+  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
+  "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
+  "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
+  "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
+  "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
+  "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
+  "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
+  "avg_sf",        "avg_sf_lag1",        "avg_sf_lag2",
+  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2",
+  
+  #SOFA
+  "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",
+  "sofa_liver",       "sofa_liver_lag1",       "sofa_liver_lag2",
+  "sofa_coagulation", "sofa_coagulation_lag1", "sofa_coagulation_lag2",
+  "sofa_kidney",      "sofa_kidney_lag1",      "sofa_kidney_lag2",
+  
+  #Medication
+  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
+  "naloxone",              "naloxone_lag1",              "naloxone_lag2"
 )
-#' 
-#' 
+
+
+#Pt count before complete case
+nrow(calc_weights)
+
+#triage event count before complete case 
+calc_weights %>%
+  dplyr::group_by(hospital_block_id) %>%
+  dplyr::slice_max(time_block, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::count(adherence_cat, name = "n_patients", .drop = FALSE) %>%
+  dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
+  tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
+
+#Missingness
+complete <- complete.cases(dplyr::select(calc_weights, dplyr::all_of(predictor_names)))
+tibble::tibble(
+  total_blocks = length(complete),
+  blocks_with_missing = sum(!complete),
+  pct_blocks_missing = round(100 * mean(!complete), 1),
+  complete_blocks = sum(complete),
+  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
+    dplyr::n_distinct(calc_weights$patient_id[complete])
+)
+
+n_missing <- colSums(is.na(dplyr::select(calc_weights, dplyr::all_of(predictor_names))))
+sort(n_missing[n_missing > 0], decreasing = TRUE)
+
+tibble::tibble(
+  total_blocks = length(complete),
+  blocks_with_missing = sum(!complete),
+  pct_blocks_missing = round(100 * mean(!complete), 1),
+  complete_blocks = sum(complete),
+  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
+    dplyr::n_distinct(calc_weights$patient_id[complete])
+)
+
+#Complete case analysis
+calc_weights <- calc_weights |>
+  tidyr::drop_na(dplyr::all_of(predictor_names))
+
+#Pt count and event count before doing complete case analysis
+nrow(calc_weights)
+
+calc_weights %>%
+  dplyr::group_by(hospital_block_id) %>%
+  dplyr::slice_max(time_block, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::count(adherence_cat, name = "n_patients", .drop = FALSE) %>%
+  dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
+  tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
+
+#Convert all character predictors to factor for SL3
+calc_weights <- calc_weights |>
+  dplyr::mutate(
+    dplyr::across(dplyr::all_of(predictor_names) & where(is.character), as.factor)
+  )
+
+med_vars <- c(
+  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
+  "naloxone", "naloxone_lag1", "naloxone_lag2"
+)
+
+#Standardize binary indicators and preserve missing values
+as_binary <- function(x) {
+  value <- tolower(trimws(as.character(x)))
+  codes <- c("false" = 0L, "true" = 1L, "0" = 0L, "1" = 1L,
+             "no" = 0L, "yes" = 1L)
+  
+  unknown <- setdiff(unique(value[!is.na(value)]), names(codes))
+  if (length(unknown)) {
+    stop("Unexpected medication value: ", paste(unknown, collapse = ", "))
+  }
+  
+  #  Maps values to codes (0L, 1L) that sl3 can understand; unname removes the labels from results
+  unname(codes[value])
+}
+
+#Convert all logical predictors to 0L, 1L for SL3
+calc_weights <- calc_weights |>
+  dplyr::mutate(dplyr::across(dplyr::all_of(med_vars), as_binary))
+
 ## ----Calculate Censoring Weights - Using SuperLearner Ensemble Method---------
 # 1. Enable parallel processing across available CPU cores
 plan(multisession, workers = availableCores() - 1)
@@ -467,25 +579,17 @@ lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0) #Ridge Regression
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5) #Elastic Net Regression
 lrnr_indbinomial  <- make_learner(Lrnr_independent_binomial) #Multinomal Implementation of Logit Model
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 500, min.node.size = 10) #Faster Random Forests
-lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist") #Xgboost
-lrnr_xgb_deep     <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 0.05, tree_method = "hist") #Xgboost
-lrnr_multinom     <- make_learner(Lrnr_nnet, size = 5,
-  decay = 0.01,
-  maxit = 500,
-  entropy = TRUE,
-  trace = FALSE) #Feed-Foward Neuroal Networks
+lrnr_light_gbm <- make_learner(Lrnr_lightgbm, nrounds = 100, learning_rate = .05, max_depth = 5, num_leaves = 15) #Faster Random Forests
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_mean         <- make_learner(Lrnr_mean) #Mean Model - Other Models Should outperform this
 
-stack <- Stack$new(
+stack <- sl3::Stack$new(
   lrnr_glmnet_lasso,
   lrnr_glmnet_ridge,
   lrnr_glmnet_enet,
   lrnr_indbinomial,
   lrnr_rf,
-  lrnr_xgb_shallow,
-  lrnr_xgb_deep,
-  lrnr_multinom,
+  lrnr_light_gbm,
   lrnr_rpart,
   lrnr_mean
 )
@@ -504,7 +608,12 @@ metalearner <- make_learner(
 
 # 3. Train the Super Learner
 sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
-sl_fit <- sl$train(task)
+
+message("Training started at ", format(Sys.time(), "%H:%M:%S"))
+timing <- system.time({
+  sl_fit <- sl$train(task)
+})
+message(sprintf("Training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
 # 4. Inspect balanced weights & predictions
 alpha <- data.frame(
@@ -522,7 +631,6 @@ true_weights <- data.frame(
 
 sl_fit_coefficients <- dplyr::bind_cols(alpha, true_weights)
 write_csv(sl_fit_coefficients, paste0(project_location, site, '_project_output/sl_fit_coefficients.csv' ))
-print(sl_fit)
 
 #Get Predictions
 probs <- as.data.frame(
