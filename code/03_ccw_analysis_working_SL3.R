@@ -1,4 +1,5 @@
 #' ---
+
 #' title: "IMC_ICU_ARF_TargetTrialEmulation_Analysis"
 #' author: "Chad Hochberg, Lizi Shao, Sarah Goldfarb"
 #' date: "`r Sys.Date()`"
@@ -18,6 +19,7 @@ packages <- c(
                   "readr", 
                   "data.table", 
                   "collapse", 
+                  "magrittr",
                   "yaml",
                   "this.path",
                   "comorbidity",
@@ -248,7 +250,8 @@ both.arms <- rbind(clone0,clone1) |>
     censored=fifelse(
       last_block_was_ed==1 & time_block==max(time_block, na.rm=T), 1L, censored),
     .by=hospital_block_id
-  ) 
+  )
+  
 
 #' 
 ## ----Plot Censoring-----------------------------------------------------------
@@ -286,7 +289,7 @@ ggsave(
   width = 8,
   height = 5,
   units ='in',
-  path = paste0(project_location, site, '_project_output/graphs/'))
+  path = paste0(project_location, '/', site, '_project_output/graphs/'))
 ggsave(
   filename=paste0(site, '_clone_censoring_counts.svg'),
   plot=last_plot(),
@@ -294,7 +297,7 @@ ggsave(
   width = 8,
   height = 5,
   units ='in',
-  path = paste0(project_location, site, '_project_output/graphs/'))
+  path = paste0(project_location, '/', site, '_project_output/graphs/'))
 
 
 #----Generate Table and Plot for General Triage Outcomes
@@ -335,7 +338,7 @@ ggsave(
   width = 8,
   height = 5,
   units ='in',
-  path = paste0(project_location, site, '_project_output/graphs/'))
+  path = paste0(project_location, '/', site, '_project_output/graphs/'))
 ggsave(
   filename=paste0(site, '_triage_outcome_counts.svg'),
   plot=last_plot(),
@@ -343,7 +346,7 @@ ggsave(
   width = 8,
   height = 5,
   units ='in',
-  path = paste0(project_location, site, '_project_output/graphs/'))
+  path = paste0(project_location, '/', site, '_project_output/graphs/'))
 
 #' 
 #' 
@@ -415,6 +418,7 @@ write.csv(tab_excel, file=paste0(project_location, '/', site, '_project_output/t
 #Only Need to Calculate Weights Through Triage Block
 calc_weights <- both.arms |>
   filter(icu_arm==1,
+         #  Excludes those who leave ED before hour 24  
          time_block<=triage_block) |>
   #These are the 5 Mutually Exclusive Classes at the End of Each Block
   mutate(
@@ -480,10 +484,10 @@ predictor_names <- c(
 )
 
 
-#Pt count before complete case
+#Pt count before filling with median
 nrow(calc_weights)
 
-#triage event count before complete case 
+#triage event count before filling with median
 calc_weights %>%
   dplyr::group_by(hospital_block_id) %>%
   dplyr::slice_max(time_block, n = 1, with_ties = FALSE) %>%
@@ -492,7 +496,7 @@ calc_weights %>%
   dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
   tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
 
-#Missingness
+#Missingness: before imputation
 complete <- complete.cases(dplyr::select(calc_weights, dplyr::all_of(predictor_names)))
 tibble::tibble(
   total_blocks = length(complete),
@@ -515,11 +519,32 @@ tibble::tibble(
     dplyr::n_distinct(calc_weights$patient_id[complete])
 )
 
-#Complete case analysis
+#Filling with median
+#Numeric columns 
 calc_weights <- calc_weights |>
-  tidyr::drop_na(dplyr::all_of(predictor_names))
+  dplyr::mutate(
+    dplyr::across(
+      dplyr::all_of(predictor_names) & where(is.numeric),
+      ~ replace(.x, is.na(.x), median(.x, na.rm = TRUE))
+    )
+  )
 
-#Pt count and event count before doing complete case analysis
+#Categorical columns
+impute_mode <- function(x) {
+  ux <- unique(x[!is.na(x)])
+  if (length(ux) == 0) return(x) 
+  replace(x, is.na(x), ux[which.max(tabulate(match(x, ux)))])
+}
+
+calc_weights <- calc_weights |>
+  dplyr::mutate(
+    dplyr::across(
+      dplyr::all_of(predictor_names) & !where(is.numeric),
+      impute_mode
+    )
+  )
+
+#Pt count and event count after filling with median
 nrow(calc_weights)
 
 calc_weights %>%
@@ -529,6 +554,29 @@ calc_weights %>%
   dplyr::count(adherence_cat, name = "n_patients", .drop = FALSE) %>%
   dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
   tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
+
+#Missingness: after imputation
+complete <- complete.cases(dplyr::select(calc_weights, dplyr::all_of(predictor_names)))
+tibble::tibble(
+  total_blocks = length(complete),
+  blocks_with_missing = sum(!complete),
+  pct_blocks_missing = round(100 * mean(!complete), 1),
+  complete_blocks = sum(complete),
+  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
+    dplyr::n_distinct(calc_weights$patient_id[complete])
+)
+
+n_missing <- colSums(is.na(dplyr::select(calc_weights, dplyr::all_of(predictor_names))))
+sort(n_missing[n_missing > 0], decreasing = TRUE)
+
+tibble::tibble(
+  total_blocks = length(complete),
+  blocks_with_missing = sum(!complete),
+  pct_blocks_missing = round(100 * mean(!complete), 1),
+  complete_blocks = sum(complete),
+  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
+    dplyr::n_distinct(calc_weights$patient_id[complete])
+)
 
 #Convert all character predictors to factor for SL3
 calc_weights <- calc_weights |>
@@ -541,7 +589,7 @@ med_vars <- c(
   "naloxone", "naloxone_lag1", "naloxone_lag2"
 )
 
-#Standardize binary indicators and preserve missing values
+#Standardize binary indicators
 as_binary <- function(x) {
   value <- tolower(trimws(as.character(x)))
   codes <- c("false" = 0L, "true" = 1L, "0" = 0L, "1" = 1L,
@@ -579,7 +627,8 @@ lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0) #Ridge Regression
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5) #Elastic Net Regression
 lrnr_indbinomial  <- make_learner(Lrnr_independent_binomial) #Multinomal Implementation of Logit Model
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 500, min.node.size = 10) #Faster Random Forests
-lrnr_light_gbm <- make_learner(Lrnr_lightgbm, nrounds = 100, learning_rate = .05, max_depth = 5, num_leaves = 15) #Faster Random Forests
+lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist") #Xgboost
+lrnr_xgb_deep     <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 0.05, tree_method = "hist") #Xgboost
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_mean         <- make_learner(Lrnr_mean) #Mean Model - Other Models Should outperform this
 
@@ -589,7 +638,8 @@ stack <- sl3::Stack$new(
   lrnr_glmnet_enet,
   lrnr_indbinomial,
   lrnr_rf,
-  lrnr_light_gbm,
+  lrnr_xgb_shallow,
+  lrnr_xgb_deep,
   lrnr_rpart,
   lrnr_mean
 )
@@ -609,11 +659,11 @@ metalearner <- make_learner(
 # 3. Train the Super Learner
 sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
 
-message("Training started at ", format(Sys.time(), "%H:%M:%S"))
+message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
 timing <- system.time({
   sl_fit <- sl$train(task)
 })
-message(sprintf("Training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
 # 4. Inspect balanced weights & predictions
 alpha <- data.frame(
@@ -630,7 +680,7 @@ true_weights <- data.frame(
 )
 
 sl_fit_coefficients <- dplyr::bind_cols(alpha, true_weights)
-write_csv(sl_fit_coefficients, paste0(project_location, site, '_project_output/sl_fit_coefficients.csv' ))
+write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
 
 #Get Predictions
 probs <- as.data.frame(
@@ -645,8 +695,7 @@ stopifnot(nrow(prediction_ids) == nrow(probs))
 predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs)
 
 #Save Probability 
-write_csv(predictions_with_ids, 
-paste0(project_location, site, '_project_output/sl_fit_probabilities.csv' ))
+write_csv(predictions_with_ids, paste0(project_location, '/', site, '_project_output/sl_fit_probabilities.csv'))
 
 #' 
 #' 
@@ -668,11 +717,9 @@ num_probs <- predict(
   newdata = new_data,
   type = "probs"
 )
-num_probs <- cbind(new_data, as.data.frame(num_probs)) |>
-  pivot_longer(
-    cols=c("icu_indication", "still_in_ed", "to_icu", "to_imc", "to_ward" ),
-    values_to='numerator_probs',
-    names_to='adherence_cat')
+
+num_probs <- cbind(new_data, as.data.frame(num_probs)) %>% 
+  dplyr::rename_with(~ paste0("marginal_", .x), -time_block)
 
 ##Join with Both Arms to Calculate Weights for Each Clone
 both.arms_sl_weights <- both.arms |>
@@ -688,17 +735,333 @@ both.arms_sl_weights <- both.arms |>
       icu_arm==1 & time_block==24, to_icu_probs + icu_indication_probs
     )
   ) |>
-  left_join(num_probs)
-
-write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
+  left_join(num_probs, by = "time_block") %>% 
+  mutate(block_weight_num=fcase(
+    icu_arm==0 & time_block<24, marginal_to_imc + marginal_still_in_ed + marginal_icu_indication,
+    icu_arm==0 & time_block==24, marginal_to_imc + marginal_icu_indication,
+    icu_arm==1 & time_block<24, marginal_to_icu + marginal_still_in_ed + marginal_icu_indication,
+    icu_arm==1 & time_block==24, marginal_to_icu + marginal_icu_indication
+  )) %>% 
+  dplyr::select(
+    -(icu_indication_probs:to_ward_probs),
+    -(marginal_icu_indication:marginal_to_ward)
+  )
 
 #' 
 ## ----Calculation of Non-Eligible Weights for Those that Remain in ED----------
-
+## Do we need this?
 
 #' 
 ## ----Calculate the Weights to be Used in the Outcome Model--------------------
 #These are the cumulative product of inverse probability of censoring weights and weights for those that are removed because they are ineligible 
 
+both.arms_sl_weights <- both.arms_sl_weights %>% 
+  dplyr::group_by(hospital_block_id, icu_arm) %>%
+  dplyr::arrange(time_block, .by_group = TRUE) %>%
+  dplyr::mutate(block_ipcw = cumprod(block_weight_num/block_weight_denom)) %>% 
+  tidyr::fill(block_ipcw, .direction = "down") %>% 
+  dplyr::ungroup()
+   
+#Uncomment below to see how the stabilized IPCWs update for two randomly select patients for each adh. category
+'set.seed(2049)
 
-#' 
+sampled_patients_2 <- both.arms_sl_weights %>%
+  dplyr::filter(icu_arm == 1, !is.na(adherence_cat)) %>%
+  dplyr::anti_join(sampled_patients, by = "hospital_block_id") %>%
+  dplyr::group_by(hospital_block_id) %>%
+  dplyr::slice_max(time_block, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(hospital_block_id, final_category = adherence_cat) %>%
+  dplyr::group_by(final_category) %>%
+  dplyr::slice_sample(n = 2) %>%
+  dplyr::ungroup()
+
+both.arms_sl_weights %>%
+  dplyr::inner_join(sampled_patients_2, by = "hospital_block_id") %>%
+  dplyr::arrange(final_category, hospital_block_id, icu_arm, time_block) %>%
+  dplyr::select(final_category, hospital_block_id, icu_arm, time_block,
+                unit_location, block_status, adherence_cat,
+                block_weight_num, block_weight_denom, block_ipcw) %>%
+  tibble::as_tibble() %>%
+  print(n = Inf, width = Inf)'
+
+## ----Join with other fixed and time varying covariates------------------------
+
+analytic_df <- both.arms %>%
+  dplyr::semi_join(calc_weights, by = "hospital_block_id") %>%
+  dplyr::left_join(
+    both.arms_sl_weights %>%
+      dplyr::select(hospital_block_id, icu_arm, time_block, adherence_cat, block_ipcw),
+    by = c("hospital_block_id", "icu_arm", "time_block"),
+    relationship = "one-to-one"
+  ) %>%
+  dplyr::ungroup()
+
+#Impute again
+analytic_df <- analytic_df %>%
+  dplyr::mutate(
+    dplyr::across(
+      dplyr::all_of(predictor_names) & where(is.numeric),
+      ~ replace(.x, is.na(.x), median(.x, na.rm = TRUE))
+    ),
+    dplyr::across(
+      dplyr::all_of(predictor_names) & !where(is.numeric),
+      impute_mode
+    )
+  )
+
+write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
+write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
+#'
+
+## ----Fit a pooled logistic regression-----------------------------------------
+
+outcome_formula <- stats::reformulate(
+  termlabels = c("icu_arm", "factor(time_block)", setdiff(predictor_names, "time_block")),
+  response = "death_or_hospice_by_28d"
+)
+
+message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
+timing <- system.time({
+  outcome_fit <- glm(
+    formula = outcome_formula,
+    data = analytic_df,
+    weights = analytic_df$block_ipcw,
+    family = binomial(link = "logit")
+  )
+})
+message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+
+#Alive discharge count
+analytic_df <- analytic_df %>%
+  dplyr::mutate(
+    live_discharge =
+      death_or_hospice_by_28d == 0L &
+      !is.na(discharge_death_hospice_dttm_by_28d) &
+      discharge_death_hospice_dttm_by_28d > block_start &
+      discharge_death_hospice_dttm_by_28d <= block_end &
+      discharge_death_hospice_dttm_by_28d < t_0 + lubridate::days(28)
+  )
+
+#Predict the probability of death/hospice for a given clone during a given period
+analytic_df$p_hat <- predict(
+  outcome_fit,
+  newdata = analytic_df,
+  type = "response"
+)
+
+#Estimate the overall probability of death/hospice during a given period
+cum_incidence_tab <- analytic_df %>% 
+  dplyr::group_by(icu_arm, time_block) %>% 
+  dplyr::summarise(
+    block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
+    .groups = "drop"
+  ) %>% 
+  dplyr::arrange(icu_arm, time_block)
+
+#Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
+cum_incidence_tab <- analytic_df %>%
+  dplyr::group_by(icu_arm, time_block) %>%
+  dplyr::summarise(
+    # Overall prob of death/hospice
+    block_prob_death_hospice =
+      sum(block_ipcw * p_hat) / sum(block_ipcw),
+    # Overall prob of discharge (alive); NOTE: this is simply a proportion because we don't know the individual's prob. of alive discharge at 
+    # any given period (our glm is binary)
+    block_prob_live_discharge =
+      sum(block_ipcw * live_discharge) / sum(block_ipcw),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(icu_arm, time_block)
+
+#Estimate the probability of still being alive and hospitalized through a given period
+cum_incidence_tab <- cum_incidence_tab %>% 
+  dplyr::group_by(icu_arm) %>%
+  dplyr::arrange(time_block, .by_group = TRUE) %>%
+  dplyr::mutate(
+    block_prob_remain_in_last_riskset = 1 - block_prob_death_hospice - block_prob_live_discharge, 
+    block_prob_remain_thru_current_riskset = dplyr::lag(cumprod(block_prob_remain_in_last_riskset), default = 1) 
+  ) %>%
+  dplyr::ungroup() 
+
+#Estimate cumulative incidence throughout study follow-up
+cum_incidence_tab <- cum_incidence_tab %>% 
+  dplyr::group_by(icu_arm) %>%   
+  dplyr::arrange(time_block, .by_group = TRUE) %>%
+  dplyr::mutate(
+    incidence = block_prob_remain_thru_current_riskset * block_prob_death_hospice * 100,
+    cum_incidence = round(cumsum(incidence), 6) 
+  ) %>%
+  dplyr::ungroup() 
+  
+#Pull cumulative incidence at day 28
+cum_incidence_day28 <- cum_incidence_tab %>%
+  dplyr::filter(time_block == 672) %>%
+  dplyr::select(icu_arm, cum_incidence)
+
+
+## ----Prepare bootstrapping for confidence interval----------------------------
+
+#Random seed and repetition count
+set.seed(3953)
+B <- 200
+
+#Modularize the bootstrapped reptitions
+estimate_day28 <- function(analytic_df) {
+  
+  outcome_fit <- glm(
+    formula = outcome_formula,
+    data = analytic_df,
+    weights = block_ipcw,
+    family = binomial(link = "logit")
+  )
+  
+  #Predict the probability of death/hospice for a given clone during a given period
+  analytic_df$p_hat <- predict(
+    outcome_fit,
+    newdata = analytic_df,
+    type = "response"
+  )
+  
+  #Estimate the overall probability of death/hospice during a given period
+  cum_incidence_tab <- analytic_df %>% 
+    dplyr::group_by(icu_arm, time_block) %>% 
+    dplyr::summarise(
+      block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
+      .groups = "drop"
+    ) %>% 
+    dplyr::arrange(icu_arm, time_block)
+  
+  #Estimate the probability of death/hospice and discharge alive during each period
+  cum_incidence_tab <- analytic_df %>%
+    dplyr::group_by(icu_arm, time_block) %>%
+    dplyr::summarise(
+      block_prob_death_hospice =
+        sum(block_ipcw * p_hat) / sum(block_ipcw),
+      
+      block_prob_live_discharge =
+        sum(block_ipcw * live_discharge) / sum(block_ipcw),
+      
+      .groups = "drop"
+    ) %>%
+    dplyr::arrange(icu_arm, time_block)
+  
+  #Estimate the probability of still being alive and hospitalized through a given period
+  cum_incidence_tab <- cum_incidence_tab %>% 
+    dplyr::group_by(icu_arm) %>%
+    dplyr::arrange(time_block, .by_group = TRUE) %>%
+    dplyr::mutate(
+      block_prob_remain_in_last_riskset =
+        1 - block_prob_death_hospice - block_prob_live_discharge,
+      
+      block_prob_remain_thru_current_riskset =
+        dplyr::lag(
+          cumprod(block_prob_remain_in_last_riskset),
+          default = 1
+        )
+    ) %>%
+    dplyr::ungroup()
+  
+  #Estimate cumulative incidence throughout study follow-up
+  cum_incidence_tab <- cum_incidence_tab %>% 
+    dplyr::group_by(icu_arm) %>%   
+    dplyr::arrange(time_block, .by_group = TRUE) %>%
+    dplyr::mutate(
+      incidence =
+        block_prob_remain_thru_current_riskset *
+        block_prob_death_hospice * 100,
+      
+      cum_incidence = round(cumsum(incidence), 6)
+    ) %>%
+    dplyr::ungroup()
+  
+  #Pull cumulative incidence at day 28
+  cum_incidence_day28 <- cum_incidence_tab %>%
+    dplyr::filter(time_block == 672) %>%
+    dplyr::select(icu_arm, cum_incidence)
+  
+  return(cum_incidence_day28)
+}
+
+#Create a copy of the source
+analytic_df_boot <- analytic_df
+
+rows_by_id <- split(
+  seq_len(nrow(analytic_df_boot)),
+  analytic_df_boot$hospital_block_id
+)
+
+
+#Get the unique encounter IDs
+ids <- names(rows_by_id)
+
+#Create an empty results table
+boot_results <- data.frame(
+  repetition = seq_len(B),
+  imc_cum_incidence_pct = NA_real_,
+  icu_cum_incidence_pct = NA_real_,
+  rd_pct = NA_real_
+)
+
+## ----Bootstrapping for confidence interval------------------------------------
+
+message(
+  "Bootstrap started at ",
+  format(Sys.time(), "%H:%M:%S"),
+  " for ", B, " samples"
+)
+
+timing <- system.time({
+  #Run 20 bootstrap repetitions
+  for (b in seq_len(B)) {
+    
+    message("Bootstrap ", b, " of ", B)
+    
+    # Sample patients with replacement
+    sampled_ids <- sample(
+      ids,
+      size = length(ids),
+      replace = TRUE
+    )
+    
+    # Get their row numbers
+    sampled_rows <- unlist(
+      rows_by_id[sampled_ids],
+      use.names = FALSE
+    )
+    
+    # Create this bootstrap dataset
+    boot_df <- analytic_df_boot[sampled_rows, , drop = FALSE]
+    
+    # Refit and calculate cumulative incidence using your code
+    result <- estimate_day28(boot_df)
+    
+    # Store each arm's 28-day risk
+    boot_results$imc_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 0]
+    
+    boot_results$icu_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 1]
+   
+    # Store ICU minus IMC risk difference
+    boot_results$rd_pct[b] <-
+      boot_results$icu_cum_incidence_pct[b] - boot_results$imc_cum_incidence_pct[b]
+  }
+})
+
+message(sprintf(
+  "Bootstrap finished in %.2f minutes.",
+  timing[["elapsed"]] / 60
+))
+
+#Show all bootstrap estimates
+print(boot_results)
+
+#Bootstrap risk CI 95%  
+sapply(
+  boot_results[c(
+    "imc_cum_incidence_pct",
+    "icu_cum_incidence_pct",
+    "rd_pct"
+  )],
+  quantile,
+  probs = c(0.025, 0.975)
+)
