@@ -890,6 +890,11 @@ cohort_counts <- dplyr::bind_rows(
         na.rm = TRUE
       ),
       
+      # Clones who die/hospice after 1) triaged to compatible locations in respective arms,
+      # e.g., for icu arm, die/hospice after triaging to icu or developed icu indication 
+      # (NOTE: die/hospice in ed does not count), or 2) discharged alive from ed/icu/imc
+      # In both cases, clones contribute to risk set until terminal event (die/hospice or discharge), 
+      # but don't make it to hour 24, so they get a separate category.
       everyone_else = assigned -
         censored_to_icu -
         censored_to_imc -
