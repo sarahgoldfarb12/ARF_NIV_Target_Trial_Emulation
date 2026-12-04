@@ -94,6 +94,12 @@ for (filename in filenames) {
   raw_dfs[[name_key]] <- data
 }
 
+# Add cohort count 
+cohort_counts <- read_csv(
+  file.path(project_location, paste0(site, "_project_output"), "cohort_counts_00.csv"),
+  show_col_types = FALSE
+)
+
 #' 
 #' #Analytic Plan
 #' - Primary Approach: Clone Censor Weighting Using Super Learner to Calculate Censoring Weights Based on Pre Triage Trajectory
@@ -251,7 +257,6 @@ both.arms <- rbind(clone0,clone1) |>
       last_block_was_ed==1 & time_block==max(time_block, na.rm=T), 1L, censored),
     .by=hospital_block_id
   )
-  
 
 #' 
 ## ----Plot Censoring-----------------------------------------------------------
@@ -758,6 +763,7 @@ both.arms_sl_weights <- both.arms |>
 both.arms_sl_weights <- both.arms_sl_weights %>% 
   dplyr::group_by(hospital_block_id, icu_arm) %>%
   dplyr::arrange(time_block, .by_group = TRUE) %>%
+  #  See Yicheng's slide deck 
   dplyr::mutate(block_ipcw = cumprod(block_weight_num/block_weight_denom)) %>% 
   tidyr::fill(block_ipcw, .direction = "down") %>% 
   dplyr::ungroup()
@@ -811,7 +817,6 @@ analytic_df <- analytic_df %>%
   )
 
 write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
-write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
 #'
 
 ## ----Fit a pooled logistic regression-----------------------------------------
@@ -843,12 +848,113 @@ analytic_df <- analytic_df %>%
       discharge_death_hospice_dttm_by_28d < t_0 + lubridate::days(28)
   )
 
+## ----Adding CONSORT diagram steps---------------------------------------------
+
+# CONSORT: Treatment strategies — final analytic cohort
+cohort_counts <- dplyr::bind_rows(
+  cohort_counts,
+  analytic_df %>%
+    dplyr::ungroup() %>%
+    dplyr::group_by(icu_arm) %>%
+    dplyr::summarise(
+      assigned = dplyr::n_distinct(patient_id),
+      
+      censored_to_icu = dplyr::n_distinct(
+        patient_id[censored_reason == "To ICU" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_to_imc = dplyr::n_distinct(
+        patient_id[censored_reason == "To IMC" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_to_ward = dplyr::n_distinct(
+        patient_id[censored_reason == "To Ward" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_still_ed_24 = dplyr::n_distinct(
+        patient_id[censored_reason == "Still in ED at 24 Hours" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      # Alive, still hospitalized, and no recorded strategy-censoring reason at hour 24
+      remained_adherent_at_24 = dplyr::n_distinct(
+        patient_id[
+          time_block == 24 &
+            is.na(censored_reason) &
+            live_discharge == FALSE &
+            death_or_hospice_by_28d == 0L
+        ],
+        na.rm = TRUE
+      ),
+      
+      everyone_else = assigned -
+        censored_to_icu -
+        censored_to_imc -
+        censored_to_ward -
+        censored_still_ed_24 -
+        remained_adherent_at_24,
+      
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      arm = dplyr::if_else(icu_arm == 0, "IMC", "ICU")
+    ) %>%
+    dplyr::select(-icu_arm) %>%
+    tidyr::pivot_longer(
+      -arm,
+      names_to = "stage",
+      values_to = "n_patients"
+    )
+)
+
+# CONSORT: Follow-up — same final analytic cohort
+cohort_counts <- dplyr::bind_rows(
+  cohort_counts,
+  analytic_df %>%
+    dplyr::group_by(patient_id, icu_arm) %>%
+    dplyr::filter(
+      any(time_block == 24 & is.na(censored_reason) &
+            !live_discharge & death_or_hospice_by_28d == 0, na.rm = TRUE),
+      time_block <= MAX_FU
+    ) %>%
+    dplyr::summarise(
+      event = any(death_or_hospice_by_28d == 1, na.rm = TRUE),
+      discharge = any(live_discharge, na.rm = TRUE),
+      day28 = any(time_block == MAX_FU),
+      .groups = "drop"
+    ) %>%
+    dplyr::summarise(
+      followup_total = dplyr::n(),
+      events = sum(event),
+      competing_event_discharge = sum(!event & discharge),
+      administrative_censoring_day28 = sum(!event & !discharge & day28),
+      .by = icu_arm
+    ) %>%
+    dplyr::mutate(arm = dplyr::if_else(icu_arm == 0, "IMC", "ICU")) %>%
+    dplyr::select(-icu_arm) %>%
+    tidyr::pivot_longer(-arm, names_to = "stage", values_to = "n_patients")
+)
+
+cohort_counts %>% print(n=Inf)
+
+readr::write_csv(
+  cohort_counts,
+  file.path(project_location, paste0(site, "_project_output"), "cohort_counts.csv")
+)
+
+## ----End adding CONSORT diagram steps-----------------------------------------
+
 #Predict the probability of death/hospice for a given clone during a given period
 analytic_df$p_hat <- predict(
   outcome_fit,
   newdata = analytic_df,
   type = "response"
 )
+
+write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
 
 #Estimate the overall probability of death/hospice during a given period
 cum_incidence_tab <- analytic_df %>% 
@@ -898,6 +1004,8 @@ cum_incidence_tab <- cum_incidence_tab %>%
 cum_incidence_day28 <- cum_incidence_tab %>%
   dplyr::filter(time_block == 672) %>%
   dplyr::select(icu_arm, cum_incidence)
+
+
 
 
 ## ----Prepare bootstrapping for confidence interval----------------------------
@@ -1012,8 +1120,14 @@ message(
 )
 
 timing <- system.time({
-  #Run 20 bootstrap repetitions
-  for (b in seq_len(B)) {
+  # A while loop that automatically skips a failed glm refit with a time limit of 
+  # 70 hours (exits loop and then save results in case session terminates while the 
+  # loop is still running [though it shouldnt take this long?])
+  b <- 0L
+  deadline <- Sys.time() + 70 * 3600
+  
+  while (b < B && Sys.time() < deadline) {
+    b <- b + 1L
     
     message("Bootstrap ", b, " of ", B)
     
@@ -1034,7 +1148,11 @@ timing <- system.time({
     boot_df <- analytic_df_boot[sampled_rows, , drop = FALSE]
     
     # Refit and calculate cumulative incidence using your code
-    result <- estimate_day28(boot_df)
+    result <- try(estimate_day28(boot_df), silent = TRUE)
+    if (inherits(result, "try-error")) {
+      message("Skipping failed bootstrap ", b)
+      next
+    }
     
     # Store each arm's 28-day risk
     boot_results$imc_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 0]
@@ -1063,5 +1181,6 @@ sapply(
     "rd_pct"
   )],
   quantile,
-  probs = c(0.025, 0.975)
+  probs = c(0.025, 0.975),
+  na.rm = TRUE
 )

@@ -976,6 +976,20 @@ cohort_size <- data.frame(
     slice_sample(n = 1) |>
     ungroup()
   
+  # Finish CONSORT table
+  cohort_counts <- cohort_size %>%
+    dplyr::transmute(stage = description, arm = "All", n_patients) %>%
+    tibble::add_row(
+      stage = "After excluding pandemic dates", arm = "All",
+      n_patients = dplyr::n_distinct(no_pandemic_cohort$patient_id)
+    ) %>%
+    tibble::add_row(
+      stage = "Final eligible cohort: one encounter per patient", arm = "All",
+      n_patients = dplyr::n_distinct(no_pandemic_cohort_trimmed$patient_id)
+    )
+  
+  write_csv(cohort_counts, file.path(project_location, paste0(site, "_project_output"), "cohort_counts_00.csv"))
+  
   # Write
   write_csv(no_pandemic_cohort_trimmed, file.path(paste0(project_location, "/private_tables"), "no_pandemic_one_encounter_per_patient.csv"))
   
