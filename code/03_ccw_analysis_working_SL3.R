@@ -1173,6 +1173,11 @@ message(sprintf(
 #Show all bootstrap estimates
 print(boot_results)
 
+readr::write_csv(
+  boot_results,
+  file.path(project_location, paste0(site, "_project_output"), "outcome_bootstrap_results.csv")
+)
+
 #Bootstrap risk CI 95%  
 sapply(
   boot_results[c(
