@@ -11,7 +11,7 @@ platelet_count,0,2000
 so2_arterial,0,100
 so2_mixed_venous,0,100
 so2_central_venous,0,100
-weight_kg,30,1100
+weight_kg,20,1100
 height_cm,100,250
 map,30,250
 spo2,50,100

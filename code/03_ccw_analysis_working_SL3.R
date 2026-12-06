@@ -149,6 +149,8 @@ censor_df <- as.data.table(raw_dfs$assembled_df) %>%
   tidytable::fill(triage_location, in_ed_at_24hours, triage_outcome, triage_block, .direction=c('downup'), .by = hospital_block_id) |>
   select(-temp) 
 
+## ----Create Cloned Datasets---------------------------
+
 clone0 <- copy(censor_df)[, icu_arm:=0]
 clone1 <- copy(censor_df)[, icu_arm:=1]
 
@@ -448,10 +450,10 @@ calc_weights$adherence_cat <- factor(
 #These are the Covariates Outlined in the DAG
 predictor_names <- c(
   #Fixed covariates
-  "age", "year", "bmi"
+  "age", "year", "bmi",
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
-  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer",
+  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
   "elixhauser_index", "elixhauser_count",
   
   #Time since baseline
@@ -467,15 +469,15 @@ predictor_names <- c(
   "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
   
   #Labs 
-  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
+  "avg_sodium",    "avg_sodium_raw_lag1",    "avg_sodium_raw_lag2",
   "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
   "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
   "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
-  "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
-  "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
-  "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
-  "avg_sf",        "avg_sf_lag1",        "avg_sf_lag2",
-  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2",
+  "avg_lactate",   "avg_lactate_raw_lag1",   "avg_lactate_raw_lag2",
+  "avg_pco2",      "avg_pco2_raw_lag1",      "avg_pco2_raw_lag2",
+  "avg_ph",        "avg_ph_raw_lag1",        "avg_ph_raw_lag2",
+  "avg_sf",        "avg_sf_raw_lag1",        "avg_sf_raw_lag2",
+  "avg_pf",        "avg_pf_raw_lag1",        "avg_pf_raw_lag2",
   
   #SOFA
   "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",

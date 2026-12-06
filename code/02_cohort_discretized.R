@@ -444,18 +444,18 @@ WEIGHT_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name ==
 HEIGHT_MIN <- outlier_thresholds$lower_limit[outlier_thresholds$variable_name == "height_cm"]
 HEIGHT_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "height_cm"]
 
-
 bmi <- clif_vitals |>
-  filter(lower(vital_category) %in% c('weight_kg', 'height_cm')) |>
+  filter(vital_category %in% c('weight_kg', 'height_cm')) |>
   group_by(hospital_block_id) |>
   arrange(recorded_dttm) |>
   #Filter Outliers
   mutate(
-    height_cm=if_else(lower(vital_category)=='height_cm', vital_value),
-    weight_kg=if_else(lower(vital_category=='weight_kg', vital_value)),
+    height_cm=if_else(vital_category=='height_cm', vital_value, NA_real_),
+    weight_kg=if_else(vital_category=='weight_kg', vital_value, NA_real_),
     height_cm=if_else(height_cm<HEIGHT_MIN | height_cm>HEIGHT_MAX, NA_real_, height_cm),
     weight_kg=if_else(weight_kg<WEIGHT_MIN | weight_kg>WEIGHT_MAX, NA_real_, weight_kg)
   ) |>
+  collect() |>
   fill(height_cm, .direction='downup') |>
   slice(1) |>
   mutate(
@@ -2944,17 +2944,15 @@ assembled_df <- assembled_df %>%
       levels = c(as.character(0:4), "not measured/unavailable")))
   )
 
-##Impute continuous variable missingness as 0 or normal
+##Impute categorical variable missingness as 0 or normal
 ## 0 in below continuous variables represent missing measurement 
 vars <- c(
   "liver_disease", "metastatic_cancer",
-  "pulmonary_vasc", "renal_failure", "avg_sodium"
+  "pulmonary_vasc", "renal_failure", "lung_disease"
 )
 
 assembled_df <- assembled_df %>%
-  # Preserve original values, including missingness
-  mutate(across(all_of(vars), ~ .x, .names = "{.col}_raw")) %>%
-  # Impute the columns used for analysis
+ # Impute 0 where missing
   mutate(across(all_of(vars), ~ coalesce(.x, 0)))
 
 ##Impute miscellaneous variables
@@ -3012,10 +3010,6 @@ assembled_df <- assembled_df %>%
   ungroup()
 
 rm(varying_cols)
-
-# -----------------  Start constructing assembled_df with baseline characteristics, varying characteristics, and outcome variables for downstream analyses
-
-
 
 # -----------------  Start exporting data
 
