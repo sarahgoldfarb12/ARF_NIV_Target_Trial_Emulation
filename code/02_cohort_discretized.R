@@ -425,16 +425,46 @@ baseline_chars <- baseline_chars %>%
                      pcd,
                      rf,
                      ld,
-                     metacanc) %>%
+                     metacanc,
+                     cpd) %>%
               rename(pulmonary_vasc = pcd,
                      renal_failure = rf,
                      liver_disease = ld,
-                     metastatic_cancer = metacanc)) %>% 
+                     metastatic_cancer = metacanc,
+                     lung_disease = cpd)) %>% 
   left_join(elixhauser_scores |> 
               select(hospital_block_id, elixhauser_index, elixhauser_count),
             by = "hospital_block_id") %>% 
   mutate(elixhauser_index = coalesce(elixhauser_index, 0),
          elixhauser_count = coalesce(elixhauser_count, 0))
+
+##BMI Closest to Time Zero
+WEIGHT_MIN <- outlier_thresholds$lower_limit[outlier_thresholds$variable_name == "weight_kg"]
+WEIGHT_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "weight_kg"]
+HEIGHT_MIN <- outlier_thresholds$lower_limit[outlier_thresholds$variable_name == "height_cm"]
+HEIGHT_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "height_cm"]
+
+
+bmi <- clif_vitals |>
+  filter(lower(vital_category) %in% c('weight_kg', 'height_cm')) |>
+  group_by(hospital_block_id) |>
+  arrange(recorded_dttm) |>
+  #Filter Outliers
+  mutate(
+    height_cm=if_else(lower(vital_category)=='height_cm', vital_value),
+    weight_kg=if_else(lower(vital_category=='weight_kg', vital_value)),
+    height_cm=if_else(height_cm<HEIGHT_MIN | height_cm>HEIGHT_MAX, NA_real_, height_cm),
+    weight_kg=if_else(weight_kg<WEIGHT_MIN | weight_kg>WEIGHT_MAX, NA_real_, weight_kg)
+  ) |>
+  fill(height_cm, .direction='downup') |>
+  slice(1) |>
+  mutate(
+    bmi=weight_kg/((height_cm/100)^2)) |>
+  ungroup() |>
+  select(hospital_block_id, weight_kg, height_cm, bmi)
+
+baseline_chars <- baseline_chars |>
+  left_join(bmi, by='hospital_block_id')
 
 
 # -----------------  Defining varying characteristics table
@@ -2640,14 +2670,14 @@ outcomes_chars <- outcomes_chars %>%
 assembled_df <- vary_chars %>%
   left_join(
     baseline_chars %>%
-      select(patient_id, hospital_block_id, year:elixhauser_count),
+      select(patient_id, hospital_block_id, year:bmi),
     by = c("patient_id", "hospital_block_id")
   ) %>%
   bind_rows(
     vary_chars %>%
       left_join(
         baseline_chars %>%
-          select(patient_id, hospital_block_id, year:elixhauser_count),
+          select(patient_id, hospital_block_id, year:bmi),
         by = c("patient_id", "hospital_block_id")
       ) %>%
       group_by(patient_id, hospital_block_id) %>%
@@ -2665,7 +2695,7 @@ assembled_df <- vary_chars %>%
     vary_chars %>%
       left_join(
         baseline_chars %>%
-          select(patient_id, hospital_block_id, year:elixhauser_count),
+          select(patient_id, hospital_block_id, year:bmi),
         by = c("patient_id", "hospital_block_id")
       ) %>%
       group_by(patient_id, hospital_block_id) %>%
@@ -2809,11 +2839,14 @@ assembled_df <- assembled_df %>%
     discharge_dttm,
     discharge_category,
     age,
-    
+    weight_kg, 
+    height_cm,
+    bmi,
     pulmonary_vasc,
     renal_failure,
     liver_disease,
     metastatic_cancer,
+    lung_disease,
     elixhauser_index,
     elixhauser_count,
     

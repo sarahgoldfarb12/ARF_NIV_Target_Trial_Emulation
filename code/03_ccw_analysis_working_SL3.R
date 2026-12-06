@@ -448,7 +448,7 @@ calc_weights$adherence_cat <- factor(
 #These are the Covariates Outlined in the DAG
 predictor_names <- c(
   #Fixed covariates
-  "age", "year",
+  "age", "year", "bmi"
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer",
