@@ -491,7 +491,7 @@ predictor_names <- c(
 )
 
 
-#Pt count before filling with median
+#Pt Row count before filling with median
 nrow(calc_weights)
 
 #triage event count before filling with median
@@ -503,9 +503,10 @@ calc_weights %>%
   dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
   tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
 
-#Missingness: before imputation
+#Missingness: Define What a Complete Case Analysis Would Entail
 complete <- complete.cases(dplyr::select(calc_weights, dplyr::all_of(predictor_names)))
-tibble::tibble(
+df <- tibble::tibble(
+  total_patients = dplyr::n_distinct(calc_weights$hospital_block_id),
   total_blocks = length(complete),
   blocks_with_missing = sum(!complete),
   pct_blocks_missing = round(100 * mean(!complete), 1),
@@ -513,6 +514,9 @@ tibble::tibble(
   patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
     dplyr::n_distinct(calc_weights$patient_id[complete])
 )
+print(df)
+#Save
+write_csv(df, paste0(project_location, '/', site, '_project_output/complete_cases_for_ccw.csv'))
 
 n_missing <- colSums(is.na(dplyr::select(calc_weights, dplyr::all_of(predictor_names))))
 sort(n_missing[n_missing > 0], decreasing = TRUE)
@@ -526,7 +530,8 @@ tibble::tibble(
     dplyr::n_distinct(calc_weights$patient_id[complete])
 )
 
-#Filling with median
+#CHAD Comments: Need to Investigate this Missingness Strategy....The SL package will use median imputation wiht missingness indicators as primary approach
+'#Filling with median
 #Numeric columns 
 calc_weights <- calc_weights |>
   dplyr::mutate(
@@ -589,7 +594,7 @@ tibble::tibble(
 calc_weights <- calc_weights |>
   dplyr::mutate(
     dplyr::across(dplyr::all_of(predictor_names) & where(is.character), as.factor)
-  )
+  )'
 
 med_vars <- c(
   "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
