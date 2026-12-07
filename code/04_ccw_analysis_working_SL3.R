@@ -672,22 +672,23 @@ metalearner <- make_learner(
 )
 
 # 3. Train the Super Learner
-sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
 
+sl_multiclass <- Lrnr_sl$new(learners = stack)
+
+sl_fit <- sl_multiclass$train(task)
+
+'sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
 message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
 timing <- system.time({
   sl_fit <- sl$train(task)
 })
-message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))'
 
-#Alternative per Chad
-'sl_multiclass <- Lrnr_sl$new(learners = stack)
-sl_fit <- sl_multiclass$train(task)'
-
-saveRDS(sl_fit, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
+sl_fit_object <- sl_fit$fit_object
+saveRDS(sl_fit_object, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
 
 # 4. Inspect balanced weights & predictions
-alpha <- data.frame(
+'alpha <- data.frame(
   coefficient = sl_fit$coefficients
 ) |>
   tibble::rownames_to_column("learner")
@@ -700,7 +701,8 @@ true_weights <- data.frame(
   )
 )
 
-sl_fit_coefficients <- dplyr::bind_cols(alpha, true_weights)
+sl_fit_coefficients <- dplyr::bind_cols(alpha, true_weights)'
+sl_fit_coefficients <- sl_fit$coefficients
 write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
 
 #Get Predictions
