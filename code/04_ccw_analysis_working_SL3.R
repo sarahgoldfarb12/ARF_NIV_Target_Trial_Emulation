@@ -450,7 +450,7 @@ calc_weights$adherence_cat <- factor(
 #These are the Covariates Outlined in the DAG
 predictor_names <- c(
   #Fixed covariates
-  "age", "year", "bmi",
+  "age", "year",
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
@@ -674,6 +674,8 @@ timing <- system.time({
 })
 message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
+saveRDS(sl_fit, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
+
 # 4. Inspect balanced weights & predictions
 alpha <- data.frame(
   coefficient = sl_fit$coefficients
@@ -704,7 +706,7 @@ stopifnot(nrow(prediction_ids) == nrow(probs))
 predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs)
 
 #Save Probability 
-write_csv(predictions_with_ids, paste0(project_location, '/', site, '_project_output/sl_fit_probabilities.csv'))
+write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
 
 #' 
 #' 
