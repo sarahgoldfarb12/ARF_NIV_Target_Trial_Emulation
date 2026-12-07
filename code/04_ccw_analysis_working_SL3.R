@@ -616,6 +616,8 @@ calc_weights <- calc_weights |>
   dplyr::mutate(dplyr::across(dplyr::all_of(med_vars), as_binary))
 
 ## ----Calculate Censoring Weights - Using SuperLearner Ensemble Method---------
+#Set Seed for Reproducability
+set.seed(32284)
 # 1. Enable parallel processing across available CPU cores
 plan(multisession, workers = availableCores() - 1)
 
