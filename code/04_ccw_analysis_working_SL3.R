@@ -25,7 +25,8 @@ packages <- c(
                   "comorbidity",
                   "WeightIt",
                   "future",
-                  "ranger"
+                  "ranger",
+                  "lightgbm"
                   )
                   #"SuperLearner",
                   #"nnet")
@@ -678,6 +679,10 @@ timing <- system.time({
   sl_fit <- sl$train(task)
 })
 message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+
+#Alternative per Chad
+'sl_multiclass <- Lrnr_sl$new(learners = stack)
+sl_fit <- sl_multiclass$train(task)'
 
 saveRDS(sl_fit, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
 
