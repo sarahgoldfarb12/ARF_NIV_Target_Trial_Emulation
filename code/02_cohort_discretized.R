@@ -1,4 +1,4 @@
-# Sarah Goldfarb & Lizi Shao
+# Authors: Sarah Goldfarb, Lizi Shao, and Chad Hochberg
 # 02/04/2026
 
 { # -------  Setup
@@ -446,8 +446,6 @@ HEIGHT_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name ==
 
 bmi <- clif_vitals |>
   filter(vital_category %in% c('weight_kg', 'height_cm')) |>
-  group_by(hospital_block_id) |>
-  arrange(recorded_dttm) |>
   #Filter Outliers
   mutate(
     height_cm=if_else(vital_category=='height_cm', vital_value, NA_real_),
@@ -456,6 +454,8 @@ bmi <- clif_vitals |>
     weight_kg=if_else(weight_kg<WEIGHT_MIN | weight_kg>WEIGHT_MAX, NA_real_, weight_kg)
   ) |>
   collect() |>
+  group_by(hospital_block_id) |>
+  arrange(recorded_dttm) |>
   fill(height_cm, .direction='downup') |>
   slice(1) |>
   mutate(
@@ -472,7 +472,7 @@ baseline_chars <- baseline_chars |>
 ##Create scaffold of 2 hour time blocks
 vary_chars <- baseline_chars %>% 
   select(patient_id, hospital_block_id, t_0) %>%
-  crossing(time_block = as.integer(seq(-2,22,by = 2))) %>% #Allow 
+  crossing(time_block = as.integer(seq(-2,22,by = 2))) %>%
   mutate(block_start = t_0 + hours(time_block),
          block_end = t_0 + hours(time_block + 2)) 
 
@@ -616,7 +616,7 @@ avg_temp <- vary_chars %>%
                      vital_category,
                      vital_value) %>%
               filter(str_to_lower(trimws(vital_category)) == "temp_c",
-                     vital_value >= 32 & vital_value <= 44) %>% 
+                     vital_value >= 28 & vital_value <= 44) %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
@@ -654,7 +654,7 @@ temp_t0 <- vary_chars %>%
                      vital_category,
                      vital_value) %>%
               filter(str_to_lower(trimws(vital_category)) == "temp_c",
-                     vital_value >= 32 & vital_value <= 44) %>% 
+                     vital_value >= 28 & vital_value <= 44) %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
@@ -2175,7 +2175,8 @@ antihypertensive_drip <- vary_chars %>%
               select(patient_id, 
                      med_category, 
                      mar_action_category,
-                     admin_dttm) %>% 
+                     admin_dttm,
+                     med_dose) %>% 
               filter(str_to_lower(trimws(med_category)) %in% c("nicardipine",
                                                                "nitroglycerin",
                                                                "nitroprusside",
@@ -2184,7 +2185,8 @@ antihypertensive_drip <- vary_chars %>%
                      str_to_lower(trimws(mar_action_category)) %in% c("new bag", 
                                                                       "rate change", 
                                                                       "restarted", 
-                                                                      "rate verify")) %>% 
+                                                                      "rate verify"),
+                      med_dose>0) %>% 
               distinct(), 
             by = join_by(patient_id, 
                          block_start <= admin_dttm, 
@@ -2208,12 +2210,14 @@ naloxone <- vary_chars %>%
               select(patient_id, 
                      med_category, 
                      mar_action_category,
-                     admin_dttm) %>% 
+                     admin_dttm,
+                     med_dose) %>% 
               filter(med_category %in% c("naloxone"),
                      str_to_lower(trimws(mar_action_category)) %in% c("new bag", 
                                                                       "rate change", 
                                                                       "restarted", 
-                                                                      "rate verify")) %>% 
+                                                                      "rate verify"),
+                     med_dose>0) %>% 
               distinct(), 
             by = join_by(patient_id, 
                          block_start <= admin_dttm, 
@@ -2977,14 +2981,19 @@ varying_cols <- c(
   "avg_temp",
   "avg_map",
   "avg_hr",
-  "avg_sodium_raw",
+  "avg_sodium",
   "avg_potassium",
   "avg_wbc",
   "avg_bicarb",
+  "avg_lactate",
   "avg_lactate_raw",
+  "avg_pco2",
   "avg_pco2_raw",
+  "avg_ph",
   "avg_ph_raw",
+  "avg_sf",
   "avg_sf_raw",
+  "avg_pf",
   "avg_pf_raw",
   "sofa_brain",
   "sofa_liver",

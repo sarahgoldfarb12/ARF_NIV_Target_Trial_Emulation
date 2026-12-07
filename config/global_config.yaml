@@ -12,10 +12,16 @@ covid_start: "2021-01-01"
 covid_end: "2021-07-01"
 
 # Definitions of respiratory devices
+# Compatible with CLIF 2.1 and CLIF 2.3
 niv_devices:
   - "nippv"
   - "high flow nc"
+  - "high_flow_nc"
+  - "hfnc"
 niv_free_devices:
   - "nasal cannula"
+  - "nasal_cannula"
+  - "room_air"
   - "room air"
   - "trach collar"
+  - "trach_collar"
