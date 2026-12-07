@@ -675,7 +675,11 @@ metalearner <- make_learner(
 
 sl_multiclass <- Lrnr_sl$new(learners = stack)
 
-sl_fit <- sl_multiclass$train(task)
+message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
+timing <- system.time({
+     sl_fit <- sl_multiclass$train(task)
+})
+message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
 'sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
 message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
