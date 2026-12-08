@@ -68,6 +68,11 @@ sl_fit_coefficients <- data.frame(sl_fit$coefficients) |>
   rename(coefficient = sl_fit.coefficients)
 write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
 
+cv_risk_tbl <- sl_fit$cv_risk(eval_fun = loss_loglik_multinomial)
+print(cv_risk_tbl)
+write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
+
+
 #Get Predictions
 probs <- as.data.frame(
   sl3::unpack_predictions(sl_fit$predict(task))
