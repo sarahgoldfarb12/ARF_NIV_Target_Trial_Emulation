@@ -26,7 +26,8 @@ packages <- c(
                   "WeightIt",
                   "future",
                   "ranger",
-                  "lightgbm"
+                  "lightgbm",
+                  "cobalt"
                   )
                   #"SuperLearner",
                   #"nnet")
@@ -806,6 +807,38 @@ ggsave(
   file=paste0(project_location, '/', site, '_project_output/graphs/overall_sl_probability_distributions_by_block.pdf')
 )
 
+#Look at Marginal Probabilities by Time Block
+marginal_long <- num_probs %>%
+  pivot_longer(
+    cols = starts_with("marginal_"),
+    names_to = "probability",
+    values_to = "value"
+  ) %>%
+  mutate(
+    probability = recode(
+      probability,
+      marginal_still_in_ed    = "Still in ED",
+      marginal_to_icu         = "To ICU",
+      marginal_to_imc         = "To IMC",
+      marginal_to_ward        = "To ward",
+      time_blockmarginal_icu_indication = "ICU indication",
+    )
+  )
+
+ggplot(marginal_long, aes(x = factor(time_block), y = value, fill = probability)) +
+  geom_col() +
+  labs(
+    title = "Marginal probabilities by time block",
+    x = "Time block",
+    y = "Probability",
+    fill = "Outcome"
+  ) +
+  theme_minimal() 
+ggsave(
+  plot = last_plot(),
+  file=paste0(project_location, '/', site, '_project_output/graphs/marginal_probabilities_by_block.pdf')
+)
+
 ##Join with Both Arms to Calculate Weights for Each Clone
 both.arms_sl_weights <- both.arms |>
   select(hospital_block_id, time_block, icu_arm,  unit_location, block_status) |>
@@ -835,6 +868,7 @@ both.arms_sl_weights <- both.arms |>
 #' 
 ## ----Calculation of Non-Eligible Weights for Those that Remain in ED----------
 ## Do we need this?
+#Chad Comment: No I don't think so
 
 #' 
 ## ----Calculate the Weights to be Used in the Outcome Model--------------------
@@ -899,6 +933,45 @@ analytic_df <- analytic_df %>%
 write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
 #'
 
+#'
+## ----Weight Diagnostics and Balance Statistics--------------------
+balance_data <- analytic_df %>%
+  filter(
+    !is.na(icu_arm),
+    !is.na(block_ipcw),
+    is.finite(block_ipcw),
+    block_ipcw > 0,
+    !is.na(unit_location),
+    !is.na(time_block)
+  ) %>%
+  mutate(
+    icu_arm = as.integer(icu_arm),
+    unit_location = factor(unit_location)
+  )
+
+# Compare covariate balance between arms before and after applying IPCW
+bal <- bal.tab(
+  icu_arm ~ age + year + avg_temp,
+  data = balance_data,
+  weights = balance_data$block_ipcw,
+  method = "weighting",
+  estimand = "ATE",
+  un = TRUE,
+  s.d.denom = "pooled"
+)
+
+# Balance diagnostics
+print(bal)
+
+# Love plot: absolute standardized mean differences
+love.plot(
+  bal,
+  stats = "mean.diffs",
+  abs = TRUE,
+  thresholds = c(m = 0.1),
+  var.order = "unadjusted",
+  title = "Covariate balance before and after IPCW"
+)
 ## ----Fit a pooled logistic regression-----------------------------------------
 
 outcome_formula <- stats::reformulate(
