@@ -26,10 +26,16 @@ task <- make_sl3_Task(
 lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
-lrnr_lgb <- make_learner(
+'lrnr_lgb <- make_learner(
   Lrnr_lightgbm,
   nrounds = 150L,
   num_threads = 1L
+)'
+lrnr_xgb <- make_learner(
+  Lrnr_xgboost,
+  nrounds = 150L,
+  nthread = 1L,
+  eval_metric = "mlogloss"
 )
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_mean         <- make_learner(Lrnr_mean)
@@ -38,7 +44,7 @@ stack <- sl3::Stack$new(
   lrnr_glmnet_lasso,
   lrnr_glmnet_enet,
   lrnr_rf,
-  lrnr_lgb,
+  lrnr_xgb,
   lrnr_rpart,
   lrnr_mean
 )
