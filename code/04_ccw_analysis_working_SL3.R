@@ -719,7 +719,10 @@ probs <- as.data.frame(
 prediction_ids <- calc_weights |>
    select(hospital_block_id, time_block)
 stopifnot(nrow(prediction_ids) == nrow(probs))
-predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs)
+predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs) |>
+  mutate(prob_sums = rowSums(pick(icu_indication, still_in_ed, to_icu, to_imc, to_ward)))
+stopifnot(all(abs(predictions_with_ids$prob_sums - 1) < 1e-6)) #Ensure All Probabilities Sum to 1 per Row
+
 
 #Save Probability 
 write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
@@ -747,6 +750,61 @@ num_probs <- predict(
 
 num_probs <- cbind(new_data, as.data.frame(num_probs)) %>% 
   dplyr::rename_with(~ paste0("marginal_", .x), -time_block)
+
+##Describe and Visualize Spread of Probabilities
+# Keep the probability columns in one place
+prob_cols <- c(
+  "icu_indication_probs",
+  "still_in_ed_probs",
+  "to_icu_probs",
+  "to_imc_probs",
+  "to_ward_probs"
+)
+
+# Convert to long format so each probability type can be plotted
+probs_long <- raw_probs %>%
+  pivot_longer(
+    cols = all_of(prob_cols),
+    names_to = "probability",
+    values_to = "value"
+  )
+
+# Overall histograms: one panel per probability type
+ggplot(probs_long, aes(x = value)) +
+  geom_histogram(bins = 40, color = "white") +
+  facet_wrap(~ probability, scales = "free_y") +
+  labs(
+    title = "Overall distribution of probabilities",
+    x = "Probability",
+    y = "Count"
+  ) +
+  theme_minimal()
+ggsave(
+  plot = last_plot(),
+  file=paste0(project_location, '/', site, '_project_output/graphs/overall_sl_probability_distributions.pdf')
+)
+
+# Histograms by time_block: rows are probability types, columns are time blocks
+ggplot(probs_long, aes(x = value)) +
+  geom_histogram(bins = 40, fill = "black", color = "black") +
+  facet_grid(probability ~ time_block, scales = "free_y") +
+  scale_x_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, by = 0.25)
+  ) +
+  labs(
+    title = "Probability distributions by time block",
+    x = "Probability",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(size = 5.5)
+  )
+ggsave(
+  plot = last_plot(),
+  file=paste0(project_location, '/', site, '_project_output/graphs/overall_sl_probability_distributions_by_block.pdf')
+)
 
 ##Join with Both Arms to Calculate Weights for Each Clone
 both.arms_sl_weights <- both.arms |>
