@@ -24,6 +24,7 @@ task <- make_sl3_Task(
 
 # 3. Lean learner stack (1 thread per tree learner while parallelizing across folds)
 lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
+lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
 'lrnr_lgb <- make_learner(
@@ -43,6 +44,7 @@ lrnr_mean         <- make_learner(Lrnr_mean)
 stack <- sl3::Stack$new(
   lrnr_glmnet_lasso,
   lrnr_glmnet_enet,
+  lrnr_glmnet_ridge,
   lrnr_rf,
   lrnr_xgb,
   lrnr_rpart,
@@ -61,7 +63,9 @@ message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elap
 sl_fit_object <- sl_fit$fit_object
 saveRDS(sl_fit_object, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
 
-sl_fit_coefficients <- data.frame(sl_fit$coefficients)
+sl_fit_coefficients <- data.frame(sl_fit$coefficients) |>
+  rownames_to_column(var = "learner") |>
+  rename(coefficient = sl_fit.coefficients)
 write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
 
 #Get Predictions
