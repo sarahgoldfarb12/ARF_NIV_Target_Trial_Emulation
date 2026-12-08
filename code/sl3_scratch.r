@@ -26,13 +26,10 @@ task <- make_sl3_Task(
 lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
-lrnr_lgb          <- make_learner(
+lrnr_lgb <- make_learner(
   Lrnr_lightgbm,
-  nrounds = 150,
-  learning_rate = 0.05,
-  num_leaves = 15,
-  min_data_in_leaf = 20,
-  num_threads = 1
+  nrounds = 150L,
+  num_threads = 1L
 )
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_mean         <- make_learner(Lrnr_mean)
@@ -58,7 +55,7 @@ message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elap
 sl_fit_object <- sl_fit$fit_object
 saveRDS(sl_fit_object, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
 
-sl_fit_coefficients <- sl_fit$coefficients
+sl_fit_coefficients <- data.frame(sl_fit$coefficients)
 write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
 
 #Get Predictions
