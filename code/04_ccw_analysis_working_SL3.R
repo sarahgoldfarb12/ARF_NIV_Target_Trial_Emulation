@@ -952,7 +952,7 @@ balance_data <- analytic_df %>%
 
 # Compare covariate balance between arms before and after applying IPCW
 bal <- bal.tab(
-  icu_arm ~ age + year + avg_temp,
+  reformulate(predictor_names, response = "icu_arm"),
   data = balance_data,
   weights = balance_data$block_ipcw,
   method = "weighting",
