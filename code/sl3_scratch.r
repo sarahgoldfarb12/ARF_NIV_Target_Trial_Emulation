@@ -30,7 +30,7 @@ lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
-source(paste0(project_location, '/code/custom_xgboost.r'))
+'source(paste0(project_location, "/code/custom_xgboost.r"))
 lrnr_xgb_ok <- make_learner(
   Lrnr_xgb_custom,
   nrounds = 150L,
@@ -38,7 +38,7 @@ lrnr_xgb_ok <- make_learner(
   objective = "multi:softprob",
   num_class = 5L,
   eval_metric = "mlogloss"
-)
+)'
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_polspline    <- make_learner(Lrnr_polspline)
 lrnr_mean         <- make_learner(Lrnr_mean)
@@ -73,7 +73,7 @@ write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_out
 
 cv_risk_tbl <- sl_fit$cv_risk(eval_fun = loss_loglik_multinomial)
 print(cv_risk_tbl)
-write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
+write_csv(cv_risk_tbl, paste0(project_location, '/', site, '_project_output/cv_risk_table.csv'))
 
 
 #Get Predictions
