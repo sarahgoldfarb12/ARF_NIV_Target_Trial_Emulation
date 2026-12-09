@@ -27,6 +27,7 @@ packages <- c(
                   "future",
                   "ranger",
                   "lightgbm",
+                  "polspline",
                   "cobalt"
                   )
                   #"SuperLearner",
