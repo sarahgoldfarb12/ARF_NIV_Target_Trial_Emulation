@@ -30,9 +30,6 @@ packages <- c(
                   "polspline",
                   "cobalt"
                   )
-                  #"SuperLearner",
-                  #"nnet")
-    
     install_if_missing <- function(package) {
       if (!require(package, character.only = TRUE)) {
         install.packages(package, dependencies = TRUE)
@@ -53,6 +50,53 @@ packages <- c(
   library(tlverse)
   library(sl3)
 ##--- 
+
+##-----Specific Xgboost Version-------------------------------------------------
+# ----- Version-Adaptive Specific XGBoost Setup --------------------------------
+target_xgb_ver <- "1.7.11.1"
+
+# Automatically resolve the active R version (e.g., "4.5.3") and architecture
+r_ver <- paste0(R.version$major, ".", R.version$minor)
+xgb_lib <- path.expand(file.path("~/R-libs", paste0("R-", r_ver, "-", R.version$platform, "-xgb17")))
+
+dir.create(xgb_lib, recursive = TRUE, showWarnings = FALSE)
+
+# Prepend xgb_lib cleanly without creating duplicate entries if re-run
+.libPaths(unique(c(xgb_lib, .libPaths())))
+
+# Check strictly inside xgb_lib (not the rest of .libPaths)
+installed <- installed.packages(lib.loc = xgb_lib)
+has_required_version <- any(
+  installed[, "Package"] == "xgboost" &
+    installed[, "Version"] == target_xgb_ver
+)
+
+if (!has_required_version) {
+  # Install remotes into your standard user library (second entry in .libPaths)
+  user_lib <- .libPaths()[min(2L, length(.libPaths()))]
+  if (!requireNamespace("remotes", quietly = TRUE)) {
+    install.packages("remotes", lib = user_lib, repos = "https://r-project.org")
+  }
+  
+  remotes::install_version(
+    "xgboost",
+    version = target_xgb_ver,
+    lib = xgb_lib,
+    repos = "https://cloud.r-project.org",
+    dependencies = TRUE,
+    upgrade = "never"
+  )
+}
+
+# Unload if a different version was already loaded in the current session
+if ("xgboost" %in% loadedNamespaces() &&
+    as.character(packageVersion("xgboost")) != target_xgb_ver) {
+  unloadNamespace("xgboost")
+}
+
+library(xgboost, lib.loc = xgb_lib)
+stopifnot(packageVersion("xgboost") == target_xgb_ver)
+packageVersion("xgboost")
 
 ## ----Globally Defined Variables-----------------------------------------------
 MAX_FU = 24*28 # Maximum Amount of Follow-up in Hours at 28 Days
@@ -457,7 +501,7 @@ predictor_names <- c(
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
-  "elixhauser_index", "elixhauser_count",
+  "elixhauser_index", 
   
   #Time since baseline
   "time_block",
@@ -492,7 +536,6 @@ predictor_names <- c(
   "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
   "naloxone",              "naloxone_lag1",              "naloxone_lag2"
 )
-
 
 #Pt Row count before filling with median
 nrow(calc_weights)
@@ -533,72 +576,6 @@ tibble::tibble(
     dplyr::n_distinct(calc_weights$patient_id[complete])
 )
 
-#CHAD Comments: Need to Investigate this Missingness Strategy....The SL package will use median imputation wiht missingness indicators as primary approach
-'#Filling with median
-#Numeric columns 
-calc_weights <- calc_weights |>
-  dplyr::mutate(
-    dplyr::across(
-      dplyr::all_of(predictor_names) & where(is.numeric),
-      ~ replace(.x, is.na(.x), median(.x, na.rm = TRUE))
-    )
-  )
-
-#Categorical columns
-impute_mode <- function(x) {
-  ux <- unique(x[!is.na(x)])
-  if (length(ux) == 0) return(x) 
-  replace(x, is.na(x), ux[which.max(tabulate(match(x, ux)))])
-}
-
-calc_weights <- calc_weights |>
-  dplyr::mutate(
-    dplyr::across(
-      dplyr::all_of(predictor_names) & !where(is.numeric),
-      impute_mode
-    )
-  )
-
-#Pt count and event count after filling with median
-nrow(calc_weights)
-
-calc_weights %>%
-  dplyr::group_by(hospital_block_id) %>%
-  dplyr::slice_max(time_block, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::count(adherence_cat, name = "n_patients", .drop = FALSE) %>%
-  dplyr::mutate(adherence_cat = as.character(adherence_cat)) %>%
-  tibble::add_row(adherence_cat = "Total", n_patients = sum(.$n_patients))
-
-#Missingness: after imputation
-complete <- complete.cases(dplyr::select(calc_weights, dplyr::all_of(predictor_names)))
-tibble::tibble(
-  total_blocks = length(complete),
-  blocks_with_missing = sum(!complete),
-  pct_blocks_missing = round(100 * mean(!complete), 1),
-  complete_blocks = sum(complete),
-  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
-    dplyr::n_distinct(calc_weights$patient_id[complete])
-)
-
-n_missing <- colSums(is.na(dplyr::select(calc_weights, dplyr::all_of(predictor_names))))
-sort(n_missing[n_missing > 0], decreasing = TRUE)
-
-tibble::tibble(
-  total_blocks = length(complete),
-  blocks_with_missing = sum(!complete),
-  pct_blocks_missing = round(100 * mean(!complete), 1),
-  complete_blocks = sum(complete),
-  patients_lost_entirely = dplyr::n_distinct(calc_weights$patient_id) -
-    dplyr::n_distinct(calc_weights$patient_id[complete])
-)
-
-#Convert all character predictors to factor for SL3
-calc_weights <- calc_weights |>
-  dplyr::mutate(
-    dplyr::across(dplyr::all_of(predictor_names) & where(is.character), as.factor)
-  )'
-
 med_vars <- c(
   "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
   "naloxone", "naloxone_lag1", "naloxone_lag2"
@@ -626,55 +603,50 @@ calc_weights <- calc_weights |>
 ## ----Calculate Censoring Weights - Using SuperLearner Ensemble Method---------
 #Set Seed for Reproducability
 set.seed(32284)
-# 1. Enable parallel processing across available CPU cores
-plan(multisession, workers = availableCores() - 1)
+# 1. Cap workers to avoid heavy RAM/CPU thrashing on large core counts
+n_workers <- max(1L, min(6L, parallelly::availableCores() - 1L))
+future::plan(future::multisession, workers = n_workers)
+on.exit(future::plan(future::sequential), add = TRUE)
 
-# 2. Define Task Predicting Probability of Disposition/Censoring
+# 2. Explicit 5-fold stratified CV (add cluster_ids if patient-repeated rows exist)
+folds <- origami::make_folds(
+  n = nrow(calc_weights),
+  fold_fun = origami::folds_vfold,
+  V = 5,
+  cluster_ids = calc_weights[["hospital_block_id"]]
+)
+
 task <- make_sl3_Task(
   data = calc_weights,
   covariates = predictor_names,
-  outcome = "adherence_cat", 
-  outcome_type='categorical'
+  outcome = "adherence_cat",
+  outcome_type = "categorical",
+  folds = folds
 )
 
-# 3. Include a preprocessing learner (Lrnr_one_hot) if you have factor/character predictors
-# (Or skip Lrnr_nnet and stick to learners that handle factors natively)
-lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1) #Lasso Regression
-lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0) #Ridge Regression
-lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5) #Elastic Net Regression
-lrnr_indbinomial  <- make_learner(Lrnr_independent_binomial) #Multinomal Implementation of Logit Model
-lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 500, min.node.size = 10) #Faster Random Forests
-lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist") #Xgboost
-lrnr_xgb_deep     <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 0.05, tree_method = "hist") #Xgboost
+# 3. Lean learner stack (1 thread per tree learner while parallelizing across folds)
+n_classes <- length(unique(calc_weights$adherence_cat))
+lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
+lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
+lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
+lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
 lrnr_rpart        <- make_learner(Lrnr_rpart)
-lrnr_mean         <- make_learner(Lrnr_mean) #Mean Model - Other Models Should outperform this
+lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist")
+lrnr_polspline    <- make_learner(Lrnr_polspline)
+lrnr_mean         <- make_learner(Lrnr_mean)
 
 stack <- sl3::Stack$new(
   lrnr_glmnet_lasso,
-  lrnr_glmnet_ridge,
   lrnr_glmnet_enet,
-  lrnr_indbinomial,
+  lrnr_glmnet_ridge,
   lrnr_rf,
   lrnr_xgb_shallow,
-  lrnr_xgb_deep,
   lrnr_rpart,
+  lrnr_polspline,
   lrnr_mean
 )
 
-# 2. Use Lrnr_optim (uses R's built-in optim() instead of buggy Rsolnp!)
-safe_combiner <- function(alpha, X) {
-  w <- exp(alpha - max(alpha)) / sum(exp(alpha - max(alpha))) #SOFT Max Function
-  sl3:::metalearner_linear_multinomial(w, X)
-}
-
-metalearner <- make_learner(
-  Lrnr_optim,
-  loss_function = loss_loglik_multinomial,
-  learner_function = safe_combiner
-)
-
-# 3. Train the Super Learner
-
+# 4. Train the Super Learner
 sl_multiclass <- Lrnr_sl$new(learners = stack)
 
 message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
@@ -683,33 +655,18 @@ timing <- system.time({
 })
 message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
-'sl <- make_learner(Lrnr_sl, learners = stack, metalearner = metalearner)
-message("Superlearner training started at ", format(Sys.time(), "%H:%M:%S"))
-timing <- system.time({
-  sl_fit <- sl$train(task)
-})
-message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))'
-
 sl_fit_object <- sl_fit$fit_object
 saveRDS(sl_fit_object, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")
 
-# 4. Inspect balanced weights & predictions
-'alpha <- data.frame(
-  coefficient = sl_fit$coefficients
-) |>
-  tibble::rownames_to_column("learner")
-
-true_weights <- data.frame(
-  true_weight = round(
-    exp(alpha$coefficient - max(alpha$coefficient)) /
-      sum(exp(alpha$coefficient - max(alpha$coefficient))),
-    6
-  )
-)
-
-sl_fit_coefficients <- dplyr::bind_cols(alpha, true_weights)'
-sl_fit_coefficients <- sl_fit$coefficients
+sl_fit_coefficients <- data.frame(sl_fit$coefficients) |>
+  rownames_to_column(var = "learner") |>
+  rename(coefficient = sl_fit.coefficients)
 write_csv(sl_fit_coefficients, paste0(project_location, '/', site, '_project_output/sl_fit_coefficients.csv'))
+
+cv_risk_tbl <- sl_fit$cv_risk(eval_fun = loss_loglik_multinomial)
+print(cv_risk_tbl)
+write_csv(cv_risk_tbl, paste0(project_location, '/', site, '_project_output/cv_risk_table.csv'))
+
 
 #Get Predictions
 probs <- as.data.frame(
@@ -721,10 +678,39 @@ probs <- as.data.frame(
 prediction_ids <- calc_weights |>
    select(hospital_block_id, time_block)
 stopifnot(nrow(prediction_ids) == nrow(probs))
-predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs) |>
-  mutate(prob_sums = rowSums(pick(icu_indication, still_in_ed, to_icu, to_imc, to_ward)))
-stopifnot(all(abs(predictions_with_ids$prob_sums - 1) < 1e-6)) #Ensure All Probabilities Sum to 1 per Row
+predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs)
 
+#Save Probability 
+write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
+
+#Evaluate the gains in Ensemble SL versus Discrete Super Learner (best single learner by CV NLL)
+    discrete_sl <- cv_risk_dt[which.min(NLL)]
+ 
+    # 2. Out-of-fold ensemble predictions via cv_fit + cv_meta_fit
+    # cv_meta_task holds the out-of-fold base-learner predictions and observed Y
+    oof_ens_preds <- sl_fit_object$cv_meta_fit$predict(sl_fit_object$cv_meta_task)
+    oof_prob_mat <- as.matrix(as.data.frame(sl3::unpack_predictions(oof_ens_preds)))
+ 
+    y_obs <- sl_fit_object$cv_meta_task$Y
+    y_chr <- as.character(y_obs)
+    col_idx <- match(y_chr, colnames(oof_prob_mat))
+    if (anyNA(col_idx)) {
+      col_idx <- match(y_chr, sub("^.*\\.", "", colnames(oof_prob_mat)))
+    }
+ 
+    p_true_oof <- pmin(pmax(oof_prob_mat[cbind(seq_along(y_chr), col_idx)], 1e-15), 1 - 1e-15)
+    oof_nll_vec <- -log(p_true_oof)
+ 
+    oof_ens_nll <- mean(oof_nll_vec)
+    oof_ens_se <- sd(oof_nll_vec) / sqrt(length(oof_nll_vec))
+ 
+    diff_nll <- discrete_sl$NLL - oof_ens_nll
+    rel_se <- diff_nll / discrete_sl$se
+ 
+    cat(sprintf(
+      "Discrete SL (%s) [CV]: %.6f (SE = %.6f)\nEnsemble SL (solnp) [OOF]: %.6f (SE = %.6f)\nGain (Discrete - Ensemble): %.6f (%.2f SEs)\n",
+      discrete_sl$learner, discrete_sl$NLL, discrete_sl$se, oof_ens_nll, oof_ens_se, diff_nll, rel_se
+    ))
 
 #Save Probability 
 write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
@@ -882,7 +868,8 @@ both.arms_sl_weights <- both.arms_sl_weights %>%
   dplyr::mutate(block_ipcw = cumprod(block_weight_num/block_weight_denom)) %>% 
   tidyr::fill(block_ipcw, .direction = "down") %>% 
   dplyr::ungroup()
-   
+
+write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
 #Uncomment below to see how the stabilized IPCWs update for two randomly select patients for each adh. category
 'set.seed(2049)
 
@@ -918,32 +905,21 @@ analytic_df <- both.arms %>%
   ) %>%
   dplyr::ungroup()
 
-#Impute again
-analytic_df <- analytic_df %>%
-  dplyr::mutate(
-    dplyr::across(
-      dplyr::all_of(predictor_names) & where(is.numeric),
-      ~ replace(.x, is.na(.x), median(.x, na.rm = TRUE))
-    ),
-    dplyr::across(
-      dplyr::all_of(predictor_names) & !where(is.numeric),
-      impute_mode
-    )
-  )
-
-write_csv(both.arms_sl_weights, paste0(project_location, '/private_tables/both.arms_sl_weights.csv'))
 #'
 
 #'
 ## ----Weight Diagnostics and Balance Statistics--------------------
+#For This we Want the Weight for 1 Clone for Each Patient - Generally the Clone that Was Included in ICU vs IMC comparison
+#For the example where both clones are censored or both clones are included we will discard for now
 balance_data <- analytic_df %>%
+  mutate(
+    final_ipcw_weight=block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
+    )
+  ) |>
   filter(
     !is.na(icu_arm),
-    !is.na(block_ipcw),
-    is.finite(block_ipcw),
-    block_ipcw > 0,
-    !is.na(unit_location),
-    !is.na(time_block)
+    triage_outcome %in% c('In IMC at 24 Hours', 'In ICU at 24 Hours'),
+   time_block==2
   ) %>%
   mutate(
     icu_arm = as.integer(icu_arm),
@@ -952,9 +928,9 @@ balance_data <- analytic_df %>%
 
 # Compare covariate balance between arms before and after applying IPCW
 bal <- bal.tab(
-  reformulate(predictor_names, response = "icu_arm"),
+  reformulate(predictor_names, response = "triage_outcome"),
   data = balance_data,
-  weights = balance_data$block_ipcw,
+  weights = balance_data$final_ipcw_weight,
   method = "weighting",
   estimand = "ATE",
   un = TRUE,

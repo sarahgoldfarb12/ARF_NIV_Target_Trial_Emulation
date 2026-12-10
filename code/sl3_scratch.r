@@ -30,15 +30,6 @@ lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1)
-'source(paste0(project_location, "/code/custom_xgboost.r"))
-lrnr_xgb_ok <- make_learner(
-  Lrnr_xgb_custom,
-  nrounds = 150L,
-  nthread = 1L,
-  objective = "multi:softprob",
-  num_class = 5L,
-  eval_metric = "mlogloss"
-)'
 lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_polspline    <- make_learner(Lrnr_polspline)
 lrnr_mean         <- make_learner(Lrnr_mean)
