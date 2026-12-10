@@ -684,7 +684,7 @@ predictions_with_ids <- dplyr::bind_cols(prediction_ids, probs)
 write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
 
 #Evaluate the gains in Ensemble SL versus Discrete Super Learner (best single learner by CV NLL)
-    discrete_sl <- cv_risk_dt[which.min(NLL)]
+    discrete_sl <- cv_risk_tbl[which.min(NLL)]
  
     # 2. Out-of-fold ensemble predictions via cv_fit + cv_meta_fit
     # cv_meta_task holds the out-of-fold base-learner predictions and observed Y
@@ -711,10 +711,6 @@ write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit
       "Discrete SL (%s) [CV]: %.6f (SE = %.6f)\nEnsemble SL (solnp) [OOF]: %.6f (SE = %.6f)\nGain (Discrete - Ensemble): %.6f (%.2f SEs)\n",
       discrete_sl$learner, discrete_sl$NLL, discrete_sl$se, oof_ens_nll, oof_ens_se, diff_nll, rel_se
     ))
-
-#Save Probability 
-write_csv(predictions_with_ids, paste0(project_location, '/private_tables/sl_fit_probabilities.csv'))
-
 #' 
 #' 
 ## ----Calculation of Non-Eligible Weights for Those that Develop ICU Indication in the ED----
@@ -917,9 +913,9 @@ balance_data <- analytic_df %>%
     )
   ) |>
   filter(
-    !is.na(icu_arm),
-    triage_outcome %in% c('In IMC at 24 Hours', 'In ICU at 24 Hours'),
-   time_block==2
+    !is.na(icu_arm)
+    #triage_outcome %in% c('In IMC at 24 Hours', 'In ICU at 24 Hours'),
+   #time_block==2
   ) %>%
   mutate(
     icu_arm = as.integer(icu_arm),
@@ -928,9 +924,9 @@ balance_data <- analytic_df %>%
 
 # Compare covariate balance between arms before and after applying IPCW
 bal <- bal.tab(
-  reformulate(predictor_names, response = "triage_outcome"),
+  reformulate(predictor_names, response = "icu_arm"),
   data = balance_data,
-  weights = balance_data$final_ipcw_weight,
+  weights = balance_data$block_ipcw,
   method = "weighting",
   estimand = "ATE",
   un = TRUE,
@@ -941,13 +937,23 @@ bal <- bal.tab(
 print(bal)
 
 # Love plot: absolute standardized mean differences
-love.plot(
+love_plot <- love.plot(
   bal,
   stats = "mean.diffs",
   abs = TRUE,
   thresholds = c(m = 0.1),
   var.order = "unadjusted",
   title = "Covariate balance before and after IPCW"
+)
+
+out_dir <- file.path(project_location, paste0(site, "_project_output"), "graphs")
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+ggsave(
+  filename = file.path(out_dir, "love_plot_all_blocks.pdf"),
+  plot = love_plot,
+  width = 8,
+  height = 6
 )
 ## ----Fit a pooled logistic regression-----------------------------------------
 
