@@ -242,7 +242,8 @@ baselines <- censor_df |>
   rename_with(~ paste0(.x, "_baseline"), all_of(baseline_vars))
 
 censor_df <- censor_df |>
-  left_join(baselines, by = "hospital_block_id")
+  left_join(baselines, by = "hospital_block_id") |>
+  filter(time_block!=0)
 ## ----Create Cloned Datasets---------------------------
 
 clone0 <- copy(censor_df)[, icu_arm:=0]
