@@ -457,6 +457,7 @@ bmi <- clif_vitals |>
   group_by(hospital_block_id) |>
   arrange(recorded_dttm) |>
   fill(height_cm, .direction='downup') |>
+  fill(weight_kg, .direction='up') |>
   slice(1) |>
   mutate(
     bmi=weight_kg/((height_cm/100)^2)) |>

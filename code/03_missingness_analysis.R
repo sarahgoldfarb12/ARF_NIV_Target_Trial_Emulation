@@ -10,17 +10,17 @@ assembled_df <- read_csv(
   col_types = cols(.default = col_character())
 )
 
-# ----------------- Keep time_block == 2: ONLY checks missingness in block 2
-block2 <- assembled_df %>%
-  filter(time_block == "2")
+# ----------------- Keep time_block == 0: ONLY checks missingness in block 0
+block0 <- assembled_df %>%
+  filter(time_block == "0")
 
 #Check Patient-level percentages require one row per patient.
-n_unique_pts = length(unique(block2$patient_id))
-stopifnot(n_unique_pts == dim(block2)[1])
+n_unique_pts = length(unique(block0$patient_id))
+stopifnot(n_unique_pts == dim(block0)[1])
 
 #Original covariates only
-varying_cols <- names(select(block2, unit_location:naloxone))
-fixed_cols <- names(select(block2, year:elixhauser_count))
+varying_cols <- names(select(block0, unit_location:naloxone))
+fixed_cols <- names(select(block0, year:elixhauser_count))
 
 # ----------------- Variable types
 binary_cols <- c(
@@ -39,7 +39,7 @@ categorical_cols <- c(
 # ----------------- Identify missing values
 # Includes NA, NaN, blanks, and "not measured".
 # Zero and FALSE are not missing.
-missing_flags <- block2 %>%
+missing_flags <- block0 %>%
   select(all_of(c(fixed_cols, varying_cols))) %>%
   mutate(across(
     everything(),
@@ -51,7 +51,7 @@ missing_flags <- block2 %>%
   ))
 
 # ----------------- Missingness by covariate
-missingness_block2 <- tibble(
+missingness_block0 <- tibble(
   variable = names(missing_flags),
   
   covariate_type = if_else(
@@ -67,13 +67,14 @@ missingness_block2 <- tibble(
     TRUE ~ "continuous"
   ),
   
-  n_patients = nrow(block2),
+  n_patients = nrow(block0),
   missing_n = colSums(missing_flags),
   missing_pct = round(100 * colMeans(missing_flags), 2)
 ) %>%
   arrange(desc(covariate_type), desc(missing_pct), variable)
 
-print(missingness_block2, n = Inf)
+print(missingness_block0, n = Inf)
+write_csv(missingness_block0, paste0(project_location, '/', site, '_project_output/missingness_block_0.csv'))
 
 # ----------------- Patient count by number of missing covariates
 missingness_per_patient <- tibble(
@@ -137,6 +138,8 @@ missingness_all_blocks <- tibble(
   arrange(desc(covariate_type), desc(missing_pct), variable)
 
 print(missingness_all_blocks, n = Inf)
+write_csv(missingness_all_blocks, paste0(project_location, '/', site, '_project_output/missingness_all_blocks.csv'))
+
 
 # ----------------- Residual missingness by missingness type (all blocks missing or some missing) on the patient level
 
