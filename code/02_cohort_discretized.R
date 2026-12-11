@@ -2347,9 +2347,9 @@ vary_chars <- vary_chars %>%
 vary_chars <- vary_chars %>% 
   mutate(time_block = time_block + 2)
 
-#Remove [-2, 0) block. 
+"#Remove [-2, 0) block. 
 vary_chars <- vary_chars %>% 
-  filter(time_block != 0)
+  filter(time_block != 0)"
 
 # -----------------  End defining baseline table and varying characteristics 
 

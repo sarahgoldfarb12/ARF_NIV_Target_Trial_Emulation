@@ -196,6 +196,49 @@ censor_df <- as.data.table(raw_dfs$assembled_df) %>%
   tidytable::fill(triage_location, in_ed_at_24hours, triage_outcome, triage_block, .direction=c('downup'), .by = hospital_block_id) |>
   select(-temp) 
 
+## ----Define Baseline Variables for Outcome Analysis-------
+## ----Need to Define the Baseline Versions of the Time Varying Variables
+baseline_vars <- c(
+ #Code status and respiratory device
+  "code_status_category", 
+  "device_category",     
+  
+  #Vitals
+  "avg_temp", 
+  "avg_map",  
+  "avg_hr",   
+  
+  #Labs 
+  "avg_sodium",    
+  "avg_potassium", 
+  "avg_wbc",       
+  "avg_bicarb",    
+  "avg_lactate",   
+  "avg_pco2",     
+  "avg_ph",       
+  "avg_sf",       
+  "avg_pf",        
+  
+  #SOFA
+  "sofa_brain",      
+  "sofa_liver",      
+  "sofa_coagulation", 
+  "sofa_kidney",      
+  
+  #Medication
+  "antihypertensive_drip", 
+  "naloxone"
+)
+
+baselines <- censor_df |>
+  filter(time_block == 0) |>
+  select(all_of("hospital_block_id"), all_of(baseline_vars)) |>
+  distinct(hospital_block_id, .keep_all = TRUE) |>
+  rename_with(~ paste0(.x, "_baseline"), all_of(baseline_vars))
+
+censor_df <- censor_df |>
+  left_join(baselines, by = "hospital_block_id")
+  --LEFT OFF HERE
 ## ----Create Cloned Datasets---------------------------
 
 clone0 <- copy(censor_df)[, icu_arm:=0]
@@ -847,11 +890,6 @@ both.arms_sl_weights <- both.arms |>
     -(icu_indication_probs:to_ward_probs),
     -(marginal_icu_indication:marginal_to_ward)
   )
-
-#' 
-## ----Calculation of Non-Eligible Weights for Those that Remain in ED----------
-## Do we need this?
-#Chad Comment: No I don't think so
 
 #' 
 ## ----Calculate the Weights to be Used in the Outcome Model--------------------
