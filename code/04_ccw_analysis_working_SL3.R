@@ -213,10 +213,15 @@ baseline_vars <- c(
   "avg_potassium", 
   "avg_wbc",       
   "avg_bicarb",    
+  "avg_lactate_raw",   
   "avg_lactate",   
-  "avg_pco2",     
-  "avg_ph",       
+  "avg_pco2_raw",     
+  "avg_pco2",
+  "avg_ph_raw",       
+  "avg_ph",
+  "avg_sf_raw",
   "avg_sf",       
+  "avg_pf_raw",
   "avg_pf",        
   
   #SOFA
@@ -238,7 +243,6 @@ baselines <- censor_df |>
 
 censor_df <- censor_df |>
   left_join(baselines, by = "hospital_block_id")
-  --LEFT OFF HERE
 ## ----Create Cloned Datasets---------------------------
 
 clone0 <- copy(censor_df)[, icu_arm:=0]
@@ -502,6 +506,81 @@ write.csv(tab_excel, file=paste0(project_location, '/', site, '_project_output/t
 #' 
 #' 
 ## ----Table One For Paper------------------------------------------------------
+to_tab <- c(
+  "age", "year", "bmi",
+  "first_hospital_id", "first_hospital_type",
+  "first_niv_device",
+  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
+  "elixhauser_index", "elixhauser_count",
+  
+  #Code status and respiratory device
+  "code_status_category_baseline", 
+  "device_category_basline",      
+  
+  #Vitals
+  "avg_temp_baseline", 
+  "avg_map_baseline",  
+  "avg_hr_baseline",   
+  #Labs 
+  "avg_sodium_baseline",    
+  "avg_potassium_baseline",
+  "avg_wbc_baseline",       
+  "avg_bicarb_baseline",  
+  "avg_lactate_raw_baseline",     
+  "avg_lactate_baseline",   
+  "avg_pco2_raw_baseline",   
+  "avg_pco2_baseline",   
+  "avg_ph_raw_baseline",    
+  "avg_ph_baseline",    
+  "avg_sf_raw_baseline",       
+  "avg_sf_baseline",       
+  "avg_pf_baseline",    
+  
+  #SOFA
+  "sofa_brain_baseline",    
+  "sofa_liver_baseline",     
+  "sofa_coagulation_baseline", 
+  "sofa_kidney_baseline",     
+  
+  #Medication
+  "antihypertensive_drip_baseline", 
+  "naloxone_baseline"
+)
+factors_tab <- c("age", "year", "bmi",
+  "first_hospital_id", "first_hospital_type",
+  "first_niv_device",
+  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
+  "elixhauser_index", 
+  
+  #Code status and respiratory device
+  "code_status_category_baseline", 
+  "device_category_basline",      
+  
+  #Vitals
+  "avg_temp_baseline", 
+  "avg_map_baseline",  
+  "avg_hr_baseline",   
+  #Labs 
+  "avg_sodium_baseline",    
+  "avg_potassium_baseline",
+  "avg_wbc_baseline",       
+  "avg_bicar_baseline",    
+  "avg_lactate_baseline",   
+  "avg_pco2_baseline",   
+  "avg_ph_baseline",    
+  "avg_sf_baseline",       
+  "avg_pf_baseline",    
+  
+  #SOFA
+  "sofa_brain_baseline",    
+  "sofa_liver_baseline",     
+  "sofa_coagulation_baseline", 
+  "sofa_kidney_baseline",     
+  
+  #Medication
+  "antihypertensive_drip_baseline", 
+  "naloxone_baseline"
+)
 
 
 #' 
