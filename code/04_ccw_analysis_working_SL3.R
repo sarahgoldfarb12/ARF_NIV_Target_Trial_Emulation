@@ -235,13 +235,6 @@ baseline_vars <- c(
   "naloxone"
 )
 
-#First Fix pH so it is numeric
-censor_df <- censor_df |>
-   mutate(
-    avg_ph_raw = as.numeric(na_if(avg_ph_raw, "not measured/unavailable")),
-    avg_ph_raw_lag1 = as.numeric(na_if(avg_ph_raw_lag1, "not measured/unavailable")),
-    avg_ph_raw_lag2 = as.numeric(na_if(avg_ph_raw_lag2, "not measured/unavailable")))
-
 baselines <- censor_df |>
   filter(time_block == 0) |>
   select(all_of("hospital_block_id"), all_of(baseline_vars)) |>
@@ -605,7 +598,7 @@ tab_dat <- censor_df |>
 
 table1 <- CreateTableOne(vars=to_tab, factorVars = factors_tab, data=tab_dat, strata = 'triage_outcome', addOverall=T)
 table1_excel <- print(table1, printToggle = FALSE, nonormal=nonnorm)
-write.csv(tab_excel, file=paste0(project_location, '/', site, '_project_output/table_1.csv'))
+write.csv(table1_excel, file=paste0(project_location, '/', site, '_project_output/table_1.csv'))
 
 
 #' 

@@ -2885,8 +2885,8 @@ category_vars <- c("avg_pf", "avg_lactate", "avg_sf", "avg_ph", "avg_pco2")
 sofa_vars <- c("sofa_brain", "sofa_liver", "sofa_coagulation", "sofa_kidney")
 
 assembled_df <- assembled_df %>%
-  mutate(across(all_of(category_vars), ~ .x, .names = "{.col}_raw")) %>%
   mutate(avg_ph = as.numeric(na_if(avg_ph, "not measured/unavailable"))) %>%
+  mutate(across(all_of(category_vars), ~ .x, .names = "{.col}_raw")) %>%
   mutate(
     #PF: >300=1; 200-300=2; 100-<200=3; <100=4.
     avg_pf = factor(case_when(
