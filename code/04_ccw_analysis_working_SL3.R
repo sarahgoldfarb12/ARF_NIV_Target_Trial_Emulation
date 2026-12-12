@@ -238,7 +238,7 @@ baseline_vars <- c(
 #First Fix pH so it is numeric
 censor_df <- censor_df |>
    mutate(
-    avg_ph = as.numeric(na_if(avg_ph_raw, "not measured/unavailable")),
+    avg_ph_raw = as.numeric(na_if(avg_ph_raw, "not measured/unavailable")),
     avg_ph_raw_lag1 = as.numeric(na_if(avg_ph_raw_lag1, "not measured/unavailable")),
     avg_ph_raw_lag2 = as.numeric(na_if(avg_ph_raw_lag2, "not measured/unavailable")))
 
