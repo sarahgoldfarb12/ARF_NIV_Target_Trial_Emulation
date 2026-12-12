@@ -235,6 +235,13 @@ baseline_vars <- c(
   "naloxone"
 )
 
+#First Fix pH so it is numeric
+censor_df <- censor_df |>
+   mutate(
+    avg_ph = as.numeric(na_if(avg_ph_raw, "not measured/unavailable")),
+    avg_ph_raw_lag1 = as.numeric(na_if(avg_ph_raw_lag1, "not measured/unavailable")),
+    avg_ph_raw_lag2 = as.numeric(na_if(avg_ph_raw_lag2, "not measured/unavailable")))
+
 baselines <- censor_df |>
   filter(time_block == 0) |>
   select(all_of("hospital_block_id"), all_of(baseline_vars)) |>
@@ -516,7 +523,7 @@ to_tab <- c(
   
   #Code status and respiratory device
   "code_status_category_baseline", 
-  "device_category_basline",      
+  "device_category_baseline",      
   
   #Vitals
   "avg_temp_baseline", 
@@ -547,30 +554,21 @@ to_tab <- c(
   "antihypertensive_drip_baseline", 
   "naloxone_baseline"
 )
-factors_tab <- c("age", "year", "bmi",
+factors_tab <- c(
+  "year",
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
-  "elixhauser_index", 
   
   #Code status and respiratory device
   "code_status_category_baseline", 
-  "device_category_basline",      
-  
-  #Vitals
-  "avg_temp_baseline", 
-  "avg_map_baseline",  
-  "avg_hr_baseline",   
-  #Labs 
-  "avg_sodium_baseline",    
-  "avg_potassium_baseline",
-  "avg_wbc_baseline",       
-  "avg_bicar_baseline",    
+  "device_category_baseline",      
+   
+  #Labs    
   "avg_lactate_baseline",   
-  "avg_pco2_baseline",   
-  "avg_ph_baseline",    
+  "avg_pco2_baseline",     
+  "avg_ph_baseline",        
   "avg_sf_baseline",       
-  "avg_pf_baseline",    
   
   #SOFA
   "sofa_brain_baseline",    
@@ -582,6 +580,32 @@ factors_tab <- c("age", "year", "bmi",
   "antihypertensive_drip_baseline", 
   "naloxone_baseline"
 )
+
+nonnorm = c(
+  "age", "bmi",  
+  "elixhauser_index", "elixhauser_count",
+  #Vitals
+  "avg_temp_baseline", 
+  "avg_map_baseline",  
+  "avg_hr_baseline",   
+  #Labs 
+  "avg_sodium_baseline",    
+  "avg_potassium_baseline",
+  "avg_wbc_baseline",       
+  "avg_bicarb_baseline",  
+  "avg_lactate_raw_baseline",     
+  "avg_pco2_raw_baseline",     
+  "avg_ph_raw_baseline",     
+  "avg_sf_raw_baseline",           
+  "avg_pf_baseline"
+)
+
+tab_dat <- censor_df |>
+  filter(dplyr::row_number()==1, .by=hospital_block_id)
+
+table1 <- CreateTableOne(vars=to_tab, factorVars = factors_tab, data=tab_dat, strata = 'triage_outcome', addOverall=T)
+table1_excel <- print(table1, printToggle = FALSE, nonormal=nonnorm)
+write.csv(tab_excel, file=paste0(project_location, '/', site, '_project_output/table_1.csv'))
 
 
 #' 
