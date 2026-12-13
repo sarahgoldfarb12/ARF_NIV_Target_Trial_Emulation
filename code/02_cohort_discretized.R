@@ -473,7 +473,7 @@ baseline_chars <- baseline_chars |>
 ##Create scaffold of 2 hour time blocks
 vary_chars <- baseline_chars %>% 
   select(patient_id, hospital_block_id, t_0) %>%
-  crossing(time_block = as.integer(seq(-2,22,by = 2))) %>%
+  crossing(time_block = as.integer(seq(-4,22,by = 2))) %>%
   mutate(block_start = t_0 + hours(time_block),
          block_end = t_0 + hours(time_block + 2)) 
 

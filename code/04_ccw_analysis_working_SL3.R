@@ -123,6 +123,10 @@ file_type <- config$file_type
 if (!dir.exists(paste0(project_location, "/", site, "_project_output/graphs"))) {
       dir.create(paste0(project_location,"/", site, "_project_output/graphs"))
 }
+
+#' 
+## ----Load in Functions-------------------------------------------------------------
+source(paste0(project_location, '/code/utils/table_functions.r'))
 #' 
 ## ----Load in Data-------------------------------------------------------------
 filenames <- list.files(
@@ -511,6 +515,7 @@ to_tab <- c(
   "age", "year", "bmi",
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
+  "ed_hours",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
   "elixhauser_index", "elixhauser_count",
   
@@ -575,7 +580,7 @@ factors_tab <- c(
 )
 
 nonnorm = c(
-  "age", "bmi",  
+  "age", "bmi", "ed_hours",
   "elixhauser_index", "elixhauser_count",
   #Vitals
   "avg_temp_baseline", 
@@ -598,8 +603,25 @@ tab_dat <- censor_df |>
 
 table1 <- CreateTableOne(vars=to_tab, factorVars = factors_tab, data=tab_dat, strata = 'triage_outcome', addOverall=T)
 table1_excel <- print(table1, printToggle = FALSE, nonormal=nonnorm)
-write.csv(table1_excel, file=paste0(project_location, '/', site, '_project_output/table_1.csv'))
+write.csv(table1_excel, file=paste0(project_location, '/', site, '_project_output/table_1_by_triage.csv'))
 
+table1_list <- tab_decomp(table1)
+write_csv(table1_list$continuous, paste0(project_location, '/', site, '_project_output/', site, '_table1_cont_by_exposure_triage.csv'))
+write_csv(table1_list$categorical, paste0(project_location, '/', site, '_project_output/', site, '_table1_cat_by_exposure_triage.csv'))
+
+
+tab_dat <- censor_df |>
+  filter(dplyr::row_number()==1,
+        triage_outcome %in% c('In ICU at 24 Hours','In IMC at 24 Hours'),
+   .by=hospital_block_id)
+
+table1 <- CreateTableOne(vars=to_tab, factorVars = factors_tab, data=tab_dat, strata = 'triage_outcome', addOverall=T)
+table1_excel <- print(table1, printToggle = FALSE, nonormal=nonnorm)
+write.csv(table1_excel, file=paste0(project_location, '/', site, '_project_output/table_1_by_icu_imc.csv'))
+
+table1_list <- tab_decomp(table1)
+write_csv(table1_list$continuous, paste0(project_location, '/', site, '_project_output/', site, '_table1_cont_by_exposure_icu_imc.csv'))
+write_csv(table1_list$categorical, paste0(project_location, '/', site, '_project_output/', site, '_table1_cat_by_exposure_icu_imc.csv'))
 
 #' 
 ## ----Covariate and Outcome Relationship---------------------------------------
