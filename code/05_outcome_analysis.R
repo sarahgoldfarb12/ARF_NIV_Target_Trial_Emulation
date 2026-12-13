@@ -1,0 +1,487 @@
+#' ---
+
+#' title: "IMC_ICU_ARF_TargetTrialEmulation_Analysis - File 05 Outcome Analysis"
+#' author: "Chad Hochberg, Lizi Shao, Sarah Goldfarb"
+#' date: "`r Sys.Date()`"
+#' output: html_document
+#' ---
+#' 
+ ## ----Install Packages---------------------------------------------------------
+packages <- c(
+                  "tidytable",
+                  "lubridate", 
+                  "tidyverse", 
+                  "dplyr",
+                  "tableone", 
+                  "broom", 
+                  "arrow", 
+                  "rvest", 
+                  "readr", 
+                  "data.table", 
+                  "collapse", 
+                  "magrittr",
+                  "yaml",
+                  "this.path"
+                  )
+    install_if_missing <- function(package) {
+      if (!require(package, character.only = TRUE)) {
+        install.packages(package, dependencies = TRUE)
+        library(package, character.only = TRUE)
+      }
+    }
+    
+    sapply(packages, install_if_missing)
+    rm(packages, install_if_missing)
+
+  if (!requireNamespace("tlverse", quietly = TRUE)) {
+    if (!requireNamespace("devtools", quietly = TRUE)) {
+      install.packages("devtools")
+    } 
+    devtools::install_github("tlverse/tlverse")
+   }
+
+  library(tlverse)
+  library(sl3)
+##--- 
+
+## ----Globally Defined Variables-----------------------------------------------
+MAX_FU = 24*28 # Maximum Amount of Follow-up in Hours at 28 Days
+
+#' 
+#' 
+#' 
+## ----Read in Config-----------------------------------------------------------
+# Find project root
+project_root <- normalizePath(getwd())
+    
+    # Read YAML config
+config <- yaml::read_yaml(file.path(project_root, "config", "config.yaml"))
+global_config <- yaml::read_yaml(file.path(project_root, "config", "global_config.yaml"))
+    
+# Assign config values to R variables
+tables_location <- config$tables_location
+project_location <- config$project_location
+site <- config$institution
+site_time_zone <- config$time_zone
+file_type <- config$file_type
+
+#Create Folders if They Do NOT already exist
+if (!dir.exists(paste0(project_location, "/", site, "_project_output/graphs"))) {
+      dir.create(paste0(project_location,"/", site, "_project_output/graphs"))
+}
+
+#' 
+## ----Load in Functions-------------------------------------------------------------
+source(paste0(project_location, '/code/utils/table_functions.r'))
+#' 
+## ----Load in Data-------------------------------------------------------------
+filenames <- list.files(
+  paste0(project_location, "/private_tables/"),
+  pattern = "\\.csv$",
+  full.names = FALSE
+)
+
+raw_dfs <- list()
+
+for (filename in filenames) {
+  data <- read_csv(paste0(project_location, "/private_tables/", filename), show_col_types = FALSE)
+  
+  name_key <- tools::file_path_sans_ext(filename)
+  
+  raw_dfs[[name_key]] <- data
+}
+
+# Add cohort count 
+cohort_counts <- read_csv(
+  file.path(project_location, paste0(site, "_project_output"), "cohort_counts_00.csv"),
+  show_col_types = FALSE
+)
+
+#'
+##----Read in Analytic Data and Finalize--------------------------------------------
+analytic_cohort <- raw_dfs$analytic_cohort
+
+## ----Fit a pooled logistic regression-----------------------------------------
+#Define Covariates
+covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type",           
+  "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
+  "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
+  "avg_hr_baseline",  "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
+  "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
+  "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
+  "antihypertensive_drip_baseline", "naloxone_baseline")
+
+
+outcome_formula <- stats::reformulate(
+  termlabels = c("icu_arm", "factor(time_block)", setdiff(covariates, "time_block")),
+  response = "death_or_hospice_by_28d"
+)
+
+message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
+timing <- system.time({
+  outcome_fit <- glm(
+    formula = outcome_formula,
+    data = analytic_df,
+    weights = analytic_df$block_ipcw,
+    family = binomial(link = "logit")
+  )
+})
+message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+
+#Alive discharge count
+analytic_df <- analytic_df %>%
+  dplyr::mutate(
+    live_discharge =
+      death_or_hospice_by_28d == 0L &
+      !is.na(discharge_death_hospice_dttm_by_28d) &
+      discharge_death_hospice_dttm_by_28d > block_start &
+      discharge_death_hospice_dttm_by_28d <= block_end &
+      discharge_death_hospice_dttm_by_28d < t_0 + lubridate::days(28)
+  )
+
+## ----Adding CONSORT diagram steps---------------------------------------------
+
+# CONSORT: Treatment strategies — final analytic cohort
+cohort_counts <- dplyr::bind_rows(
+  cohort_counts,
+  analytic_df %>%
+    dplyr::ungroup() %>%
+    dplyr::group_by(icu_arm) %>%
+    dplyr::summarise(
+      assigned = dplyr::n_distinct(patient_id),
+      
+      censored_to_icu = dplyr::n_distinct(
+        patient_id[censored_reason == "To ICU" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_to_imc = dplyr::n_distinct(
+        patient_id[censored_reason == "To IMC" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_to_ward = dplyr::n_distinct(
+        patient_id[censored_reason == "To Ward" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      censored_still_ed_24 = dplyr::n_distinct(
+        patient_id[censored_reason == "Still in ED at 24 Hours" & time_block <= 24],
+        na.rm = TRUE
+      ),
+      
+      # Alive, still hospitalized, and no recorded strategy-censoring reason at hour 24
+      remained_adherent_at_24 = dplyr::n_distinct(
+        patient_id[
+          time_block == 24 &
+            is.na(censored_reason) &
+            live_discharge == FALSE &
+            death_or_hospice_by_28d == 0L
+        ],
+        na.rm = TRUE
+      ),
+      
+      # Clones who die/hospice after 1) triaged to compatible locations in respective arms,
+      # e.g., for icu arm, die/hospice after triaging to icu or developed icu indication 
+      # (NOTE: die/hospice in ed does not count), or 2) discharged alive from ed/icu/imc
+      # In both cases, clones contribute to risk set until terminal event (die/hospice or discharge), 
+      # but don't make it to hour 24, so they get a separate category.
+      everyone_else = assigned -
+        censored_to_icu -
+        censored_to_imc -
+        censored_to_ward -
+        censored_still_ed_24 -
+        remained_adherent_at_24,
+      
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      arm = dplyr::if_else(icu_arm == 0, "IMC", "ICU")
+    ) %>%
+    dplyr::select(-icu_arm) %>%
+    tidyr::pivot_longer(
+      -arm,
+      names_to = "stage",
+      values_to = "n_patients"
+    )
+)
+
+# CONSORT: Follow-up — same final analytic cohort
+cohort_counts <- dplyr::bind_rows(
+  cohort_counts,
+  analytic_df %>%
+    dplyr::group_by(patient_id, icu_arm) %>%
+    dplyr::filter(
+      any(time_block == 24 & is.na(censored_reason) &
+            !live_discharge & death_or_hospice_by_28d == 0, na.rm = TRUE),
+      time_block <= MAX_FU
+    ) %>%
+    dplyr::summarise(
+      event = any(death_or_hospice_by_28d == 1, na.rm = TRUE),
+      discharge = any(live_discharge, na.rm = TRUE),
+      day28 = any(time_block == MAX_FU),
+      .groups = "drop"
+    ) %>%
+    dplyr::summarise(
+      followup_total = dplyr::n(),
+      events = sum(event),
+      competing_event_discharge = sum(!event & discharge),
+      administrative_censoring_day28 = sum(!event & !discharge & day28),
+      .by = icu_arm
+    ) %>%
+    dplyr::mutate(arm = dplyr::if_else(icu_arm == 0, "IMC", "ICU")) %>%
+    dplyr::select(-icu_arm) %>%
+    tidyr::pivot_longer(-arm, names_to = "stage", values_to = "n_patients")
+)
+
+cohort_counts %>% print(n=Inf)
+
+readr::write_csv(
+  cohort_counts,
+  file.path(project_location, paste0(site, "_project_output"), "cohort_counts.csv")
+)
+
+## ----End adding CONSORT diagram steps-----------------------------------------
+
+#Predict the probability of death/hospice for a given clone during a given period
+analytic_df$p_hat <- predict(
+  outcome_fit,
+  newdata = analytic_df,
+  type = "response"
+)
+
+write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
+
+#Estimate the overall probability of death/hospice during a given period
+cum_incidence_tab <- analytic_df %>% 
+  dplyr::group_by(icu_arm, time_block) %>% 
+  dplyr::summarise(
+    block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
+    .groups = "drop"
+  ) %>% 
+  dplyr::arrange(icu_arm, time_block)
+
+#Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
+cum_incidence_tab <- analytic_df %>%
+  dplyr::group_by(icu_arm, time_block) %>%
+  dplyr::summarise(
+    # Overall prob of death/hospice
+    block_prob_death_hospice =
+      sum(block_ipcw * p_hat) / sum(block_ipcw),
+    # Overall prob of discharge (alive); NOTE: this is simply a proportion because we don't know the individual's prob. of alive discharge at 
+    # any given period (our glm is binary)
+    block_prob_live_discharge =
+      sum(block_ipcw * live_discharge) / sum(block_ipcw),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(icu_arm, time_block)
+
+#Estimate the probability of still being alive and hospitalized through a given period
+cum_incidence_tab <- cum_incidence_tab %>% 
+  dplyr::group_by(icu_arm) %>%
+  dplyr::arrange(time_block, .by_group = TRUE) %>%
+  dplyr::mutate(
+    block_prob_remain_in_last_riskset = 1 - block_prob_death_hospice - block_prob_live_discharge, 
+    block_prob_remain_thru_current_riskset = dplyr::lag(cumprod(block_prob_remain_in_last_riskset), default = 1) 
+  ) %>%
+  dplyr::ungroup() 
+
+#Estimate cumulative incidence throughout study follow-up
+cum_incidence_tab <- cum_incidence_tab %>% 
+  dplyr::group_by(icu_arm) %>%   
+  dplyr::arrange(time_block, .by_group = TRUE) %>%
+  dplyr::mutate(
+    incidence = block_prob_remain_thru_current_riskset * block_prob_death_hospice * 100,
+    cum_incidence = round(cumsum(incidence), 6) 
+  ) %>%
+  dplyr::ungroup() 
+  
+#Pull cumulative incidence at day 28
+cum_incidence_day28 <- cum_incidence_tab %>%
+  dplyr::filter(time_block == 672) %>%
+  dplyr::select(icu_arm, cum_incidence)
+
+
+
+
+## ----Prepare bootstrapping for confidence interval----------------------------
+
+#Random seed and repetition count
+set.seed(3953)
+B <- 200
+
+#Modularize the bootstrapped reptitions
+estimate_day28 <- function(analytic_df) {
+  
+  outcome_fit <- glm(
+    formula = outcome_formula,
+    data = analytic_df,
+    weights = block_ipcw,
+    family = binomial(link = "logit")
+  )
+  
+  #Predict the probability of death/hospice for a given clone during a given period
+  analytic_df$p_hat <- predict(
+    outcome_fit,
+    newdata = analytic_df,
+    type = "response"
+  )
+  
+  #Estimate the overall probability of death/hospice during a given period
+  cum_incidence_tab <- analytic_df %>% 
+    dplyr::group_by(icu_arm, time_block) %>% 
+    dplyr::summarise(
+      block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
+      .groups = "drop"
+    ) %>% 
+    dplyr::arrange(icu_arm, time_block)
+  
+  #Estimate the probability of death/hospice and discharge alive during each period
+  cum_incidence_tab <- analytic_df %>%
+    dplyr::group_by(icu_arm, time_block) %>%
+    dplyr::summarise(
+      block_prob_death_hospice =
+        sum(block_ipcw * p_hat) / sum(block_ipcw),
+      
+      block_prob_live_discharge =
+        sum(block_ipcw * live_discharge) / sum(block_ipcw),
+      
+      .groups = "drop"
+    ) %>%
+    dplyr::arrange(icu_arm, time_block)
+  
+  #Estimate the probability of still being alive and hospitalized through a given period
+  cum_incidence_tab <- cum_incidence_tab %>% 
+    dplyr::group_by(icu_arm) %>%
+    dplyr::arrange(time_block, .by_group = TRUE) %>%
+    dplyr::mutate(
+      block_prob_remain_in_last_riskset =
+        1 - block_prob_death_hospice - block_prob_live_discharge,
+      
+      block_prob_remain_thru_current_riskset =
+        dplyr::lag(
+          cumprod(block_prob_remain_in_last_riskset),
+          default = 1
+        )
+    ) %>%
+    dplyr::ungroup()
+  
+  #Estimate cumulative incidence throughout study follow-up
+  cum_incidence_tab <- cum_incidence_tab %>% 
+    dplyr::group_by(icu_arm) %>%   
+    dplyr::arrange(time_block, .by_group = TRUE) %>%
+    dplyr::mutate(
+      incidence =
+        block_prob_remain_thru_current_riskset *
+        block_prob_death_hospice * 100,
+      
+      cum_incidence = round(cumsum(incidence), 6)
+    ) %>%
+    dplyr::ungroup()
+  
+  #Pull cumulative incidence at day 28
+  cum_incidence_day28 <- cum_incidence_tab %>%
+    dplyr::filter(time_block == 672) %>%
+    dplyr::select(icu_arm, cum_incidence)
+  
+  return(cum_incidence_day28)
+}
+
+#Create a copy of the source
+analytic_df_boot <- analytic_df
+
+rows_by_id <- split(
+  seq_len(nrow(analytic_df_boot)),
+  analytic_df_boot$hospital_block_id
+)
+
+
+#Get the unique encounter IDs
+ids <- names(rows_by_id)
+
+#Create an empty results table
+boot_results <- data.frame(
+  repetition = seq_len(B),
+  imc_cum_incidence_pct = NA_real_,
+  icu_cum_incidence_pct = NA_real_,
+  rd_pct = NA_real_
+)
+
+## ----Bootstrapping for confidence interval------------------------------------
+
+message(
+  "Bootstrap started at ",
+  format(Sys.time(), "%H:%M:%S"),
+  " for ", B, " samples"
+)
+
+timing <- system.time({
+  # A while loop that automatically skips a failed glm refit with a time limit of 
+  # 70 hours (exits loop and then save results in case session terminates while the 
+  # loop is still running [though it shouldnt take this long?])
+  b <- 0L
+  deadline <- Sys.time() + 70 * 3600
+  
+  while (b < B && Sys.time() < deadline) {
+    b <- b + 1L
+    
+    message("Bootstrap ", b, " of ", B)
+    
+    # Sample patients with replacement
+    sampled_ids <- sample(
+      ids,
+      size = length(ids),
+      replace = TRUE
+    )
+    
+    # Get their row numbers
+    sampled_rows <- unlist(
+      rows_by_id[sampled_ids],
+      use.names = FALSE
+    )
+    
+    # Create this bootstrap dataset
+    boot_df <- analytic_df_boot[sampled_rows, , drop = FALSE]
+    
+    # Refit and calculate cumulative incidence using your code
+    result <- try(estimate_day28(boot_df), silent = TRUE)
+    if (inherits(result, "try-error")) {
+      message("Skipping failed bootstrap ", b)
+      next
+    }
+    
+    # Store each arm's 28-day risk
+    boot_results$imc_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 0]
+    
+    boot_results$icu_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 1]
+   
+    # Store ICU minus IMC risk difference
+    boot_results$rd_pct[b] <-
+      boot_results$icu_cum_incidence_pct[b] - boot_results$imc_cum_incidence_pct[b]
+  }
+})
+
+message(sprintf(
+  "Bootstrap finished in %.2f minutes.",
+  timing[["elapsed"]] / 60
+))
+
+#Show all bootstrap estimates
+print(boot_results)
+
+readr::write_csv(
+  boot_results,
+  file.path(project_location, paste0(site, "_project_output"), "outcome_bootstrap_results.csv")
+)
+
+#Bootstrap risk CI 95%  
+sapply(
+  boot_results[c(
+    "imc_cum_incidence_pct",
+    "icu_cum_incidence_pct",
+    "rd_pct"
+  )],
+  quantile,
+  probs = c(0.025, 0.975),
+  na.rm = TRUE
+)
