@@ -1283,5 +1283,5 @@ ggsave(
 
 #'
 ## ----Save the Analytic DF-----------------------------------------------------
-write(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
+write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
 
