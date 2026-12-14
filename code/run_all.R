@@ -52,6 +52,7 @@ scripts <- c(
   "04_ccw_analysis_working_SL3.R",
   "05_outcome_analysis.R"
 )
+code_dir <- file.path(paste0(project_location, 'code'))
 script_paths <- file.path(code_dir, scripts)
 
 message("=== Pipeline started at ", format(Sys.time(), "%Y-%m-%d %H:%M:%S"), " ===")
