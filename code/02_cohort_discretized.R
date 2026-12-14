@@ -2168,72 +2168,195 @@ vary_chars_check_PF <- vary_chars %>%
 vary_chars <- vary_chars_check_PF %>% 
   select(-device_period_new)
 
-
 ##Anti hypertensive drip dose
-antihypertensive_drip <- vary_chars %>% 
-  left_join(clif_medication_admin_continuous %>% 
-              collect() %>% 
-              select(patient_id, 
-                     med_category, 
-                     mar_action_category,
-                     admin_dttm,
-                     med_dose) %>% 
-              filter(str_to_lower(trimws(med_category)) %in% c("nicardipine",
-                                                               "nitroglycerin",
-                                                               "nitroprusside",
-                                                               "labetalol",
-                                                               "esmolol"),
-                     str_to_lower(trimws(mar_action_category)) %in% c("going",
-                                                                      "dose_change",
-                                                                      "start",
-                                                                      "verify"),
-                     med_dose>0) %>% 
-              distinct(), 
-            by = join_by(patient_id, 
-                         block_start <= admin_dttm, 
-                         block_end >= admin_dttm),
-            relationship = "many-to-many") %>% 
-  group_by(patient_id, block_start) %>% 
+antihypertensive_drip <- clif_medication_admin_continuous %>%
+  inner_join(
+    vary_chars %>% select(hospital_block_id, t_0) %>% distinct(),
+    by = "hospital_block_id"
+  ) %>%
+  select(
+    hospital_block_id,
+    t_0,
+    med_category,
+    mar_action_category,
+    admin_dttm,
+    med_dose
+  ) %>%
+  collect() %>%
+  filter(
+    str_to_lower(trimws(med_category)) %in% c(
+      "nicardipine",
+      "nitroglycerin",
+      "nitroprusside",
+      "labetalol",
+      "esmolol"
+    ),
+    admin_dttm < t_0 + dhours(24)
+  ) %>%
+  distinct() 
+
+# 2. Collapse contiguous non-zero stretches into [med_start, med_stop] intervals
+drip_intervals <- antihypertensive_drip %>%
+  mutate(
+    med_clean = str_to_lower(trimws(med_category)),
+    action_clean = str_to_lower(trimws(mar_action_category)),
+    is_active = !is.na(med_dose) &
+      med_dose > 0 &
+      !coalesce(action_clean %in% c("stop", "stopped", "paused", "hold"), FALSE)
+  ) %>%
+  arrange(hospital_block_id, med_clean, admin_dttm, med_dose) %>%
+  group_by(hospital_block_id, med_clean) %>%
+  mutate(
+    next_admin_dttm = lead(admin_dttm),
+    episode_id = consecutive_id(is_active)
+  ) %>%
+  filter(is_active) %>%
+  group_by(hospital_block_id, t_0, med_clean, episode_id) %>%
   summarise(
-    antihypertensive_drip = any(!is.na(med_category))
-  ) %>% 
-  ungroup() 
+    med_start = min(admin_dttm),
+    # Uses the timestamp of the next row (typically a 0-dose/stop entry) as med_stop;
+    # falls back to the last active timestamp if no stop row was charted within 24h
+    med_stop = coalesce(last(next_admin_dttm), max(admin_dttm)),
+    .groups = "drop"
+  ) %>%
+  select(-episode_id)
+
+# 3. Pivot start/stop endpoints into merge_dttm events and combine with block_start rows
+blocks <- vary_chars %>%
+  distinct(hospital_block_id, time_block, block_start, block_end)
+
+drip_events <- drip_intervals %>%
+  pivot_longer(
+    cols = c(med_start, med_stop),
+    names_to = "event_type",
+    values_to = "merge_dttm"
+  ) %>%
+  distinct(hospital_block_id, med_clean, event_type, merge_dttm, t_0)
+
+block_events <- blocks %>%
+  filter(!is.na(block_start)) %>%
+  transmute(
+    hospital_block_id,
+    med_clean = NA_character_,
+    event_type = "block_start",
+    merge_dttm = block_start,
+    time_block = time_block,
+    t_0 = as.POSIXct(NA)
+  )
+
+antihypertensive_drip <- bind_rows(drip_events, block_events) %>%
+  distinct() |>
+  arrange(hospital_block_id, merge_dttm) |>
+  mutate(
+    antihypertensive_drip=fcase(
+        event_type=='med_start', 1L,
+        event_type=='med_stop', 0L)
+  ) |>
+  fill(antihypertensive_drip, time_block, .direction='down', .by=hospital_block_id) |>
+  mutate(
+    antihypertensive_drip=fifelse(is.na(antihypertensive_drip), 0L, antihypertensive_drip),
+    antihypertensive_drip=max(antihypertensive_drip, na.rm=T),
+    .by =c('hospital_block_id', 'time_block')
+  ) |>
+  slice(1, .by=c('hospital_block_id', 'time_block')) |>
+  select(hospital_block_id, time_block, antihypertensive_drip)
 
 vary_chars <- vary_chars %>%
-  left_join(antihypertensive_drip, by = c("patient_id", "block_start")) %>%
-  mutate(antihypertensive_drip = coalesce(antihypertensive_drip, FALSE))
+  left_join(antihypertensive_drip, by = c("hospital_block_id", "time_block")) |>
+  mutate(antihypertensive_drip=fifelse(is.na(antihypertensive_drip), 0L, antihypertensive_drip))
 
 
 ##Naloxone
-naloxone <- vary_chars %>% 
-  left_join(clif_medication_admin_continuous %>% 
-              collect() %>% 
-              select(patient_id, 
-                     med_category, 
-                     mar_action_category,
-                     admin_dttm,
-                     med_dose) %>% 
-              filter(med_category %in% c("naloxone"),
-                     str_to_lower(trimws(mar_action_category)) %in% c("going",
-                                                                      "dose_change",
-                                                                      "start",
-                                                                      "verify"),
-                     med_dose>0) %>% 
-              distinct(), 
-            by = join_by(patient_id, 
-                         block_start <= admin_dttm, 
-                         block_end >= admin_dttm),
-            relationship = "many-to-many") %>% 
-  group_by(patient_id, block_start) %>% 
+naloxone <- clif_medication_admin_continuous %>%
+  inner_join(
+    vary_chars %>% select(hospital_block_id, t_0) %>% distinct(),
+    by = "hospital_block_id"
+  ) %>%
+  select(
+    hospital_block_id,
+    t_0,
+    med_category,
+    mar_action_category,
+    admin_dttm,
+    med_dose
+  ) %>%
+  collect() %>%
+  filter(
+    str_to_lower(trimws(med_category)) %in% c(
+      "naloxone"
+    ),
+    admin_dttm < t_0 + dhours(24)
+  ) %>%
+  distinct() 
+
+# 2. Collapse contiguous non-zero stretches into [med_start, med_stop] intervals
+drip_intervals <- naloxone %>%
+  mutate(
+    med_clean = str_to_lower(trimws(med_category)),
+    action_clean = str_to_lower(trimws(mar_action_category)),
+    is_active = !is.na(med_dose) &
+      med_dose > 0 &
+      !coalesce(action_clean %in% c("stop", "stopped", "paused", "hold"), FALSE)
+  ) %>%
+  arrange(hospital_block_id, med_clean, admin_dttm, med_dose) %>%
+  group_by(hospital_block_id, med_clean) %>%
+  mutate(
+    next_admin_dttm = lead(admin_dttm),
+    episode_id = consecutive_id(is_active)
+  ) %>%
+  filter(is_active) %>%
+  group_by(hospital_block_id, t_0, med_clean, episode_id) %>%
   summarise(
-    naloxone = any(!is.na(med_category))
-  ) %>% 
-  ungroup() 
+    med_start = min(admin_dttm),
+    # Uses the timestamp of the next row (typically a 0-dose/stop entry) as med_stop;
+    # falls back to the last active timestamp if no stop row was charted within 24h
+    med_stop = coalesce(last(next_admin_dttm), max(admin_dttm)),
+    .groups = "drop"
+  ) %>%
+  select(-episode_id)
+
+# 3. Pivot start/stop endpoints into merge_dttm events and combine with block_start rows
+blocks <- vary_chars %>%
+  distinct(hospital_block_id, time_block, block_start, block_end)
+
+drip_events <- drip_intervals %>%
+  pivot_longer(
+    cols = c(med_start, med_stop),
+    names_to = "event_type",
+    values_to = "merge_dttm"
+  ) %>%
+  distinct(hospital_block_id, med_clean, event_type, merge_dttm, t_0)
+
+block_events <- blocks %>%
+  filter(!is.na(block_start)) %>%
+  transmute(
+    hospital_block_id,
+    med_clean = NA_character_,
+    event_type = "block_start",
+    merge_dttm = block_start,
+    time_block = time_block,
+    t_0 = as.POSIXct(NA)
+  )
+
+naloxone <- bind_rows(drip_events, block_events) %>%
+  distinct() |>
+  arrange(hospital_block_id, merge_dttm) |>
+  mutate(
+    naloxone=fcase(
+        event_type=='med_start', 1L,
+        event_type=='med_stop', 0L)
+  ) |>
+  fill(naloxone, time_block, .direction='down', .by=hospital_block_id) |>
+  mutate(
+    naloxone=fifelse(is.na(naloxone), 0L, naloxone),
+    naloxone=max(naloxone, na.rm=T),
+    .by =c('hospital_block_id', 'time_block')
+  ) |>
+  slice(1, .by=c('hospital_block_id', 'time_block'))
 
 vary_chars <- vary_chars %>%
-  left_join(naloxone, by = c("patient_id", "block_start")) %>%
-  mutate(naloxone = coalesce(naloxone, FALSE))
-
+  left_join(naloxone, by = c("hospital_block_id", "time_block")) |>
+  mutate(naloxone=fifelse(is.na(naloxone), 0L, naloxone))
 
 ##Create a treatment assignment table (first time patient transitions from ed to ICU or stepdown or censored)
 trt_assignment_time <- baseline_chars %>%
