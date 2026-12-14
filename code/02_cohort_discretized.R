@@ -2352,7 +2352,8 @@ naloxone <- bind_rows(drip_events, block_events) %>%
     naloxone=max(naloxone, na.rm=T),
     .by =c('hospital_block_id', 'time_block')
   ) |>
-  slice(1, .by=c('hospital_block_id', 'time_block'))
+  slice(1, .by=c('hospital_block_id', 'time_block')) |>
+  select(hospital_block_id, time_block, antihypertensive_drip)
 
 vary_chars <- vary_chars %>%
   left_join(naloxone, by = c("hospital_block_id", "time_block")) |>
@@ -2470,10 +2471,6 @@ vary_chars <- vary_chars %>%
 #NOTE: previously, time block t = x <-> [x hour, x+2 hour). Now,  time block t = x <-> [x-2 hour, x hour).
 vary_chars <- vary_chars %>% 
   mutate(time_block = time_block + 2)
-
-"#Remove [-2, 0) block. 
-vary_chars <- vary_chars %>% 
-  filter(time_block != 0)"
 
 # -----------------  End defining baseline table and varying characteristics 
 
