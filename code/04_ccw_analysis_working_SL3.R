@@ -53,50 +53,38 @@ packages <- c(
 
 ##-----Specific Xgboost Version-------------------------------------------------
 # ----- Version-Adaptive Specific XGBoost Setup --------------------------------
-target_xgb_ver <- "1.7.11.1"
-
-# Automatically resolve the active R version (e.g., "4.5.3") and architecture
-r_ver <- paste0(R.version$major, ".", R.version$minor)
-xgb_lib <- path.expand(file.path("~/R-libs", paste0("R-", r_ver, "-", R.version$platform, "-xgb17")))
-
-dir.create(xgb_lib, recursive = TRUE, showWarnings = FALSE)
-
-# Prepend xgb_lib cleanly without creating duplicate entries if re-run
-.libPaths(unique(c(xgb_lib, .libPaths())))
-
-# Check strictly inside xgb_lib (not the rest of .libPaths)
-installed <- installed.packages(lib.loc = xgb_lib)
-has_required_version <- any(
-  installed[, "Package"] == "xgboost" &
-    installed[, "Version"] == target_xgb_ver
-)
-
-if (!has_required_version) {
-  # Install remotes into your standard user library (second entry in .libPaths)
-  user_lib <- .libPaths()[min(2L, length(.libPaths()))]
-  if (!requireNamespace("remotes", quietly = TRUE)) {
-    install.packages("remotes", lib = user_lib, repos = "https://r-project.org")
-  }
-  
-  remotes::install_version(
-    "xgboost",
-    version = target_xgb_ver,
-    lib = xgb_lib,
-    repos = "https://cloud.r-project.org",
-    dependencies = TRUE,
-    upgrade = "never"
-  )
-}
-
-# Unload if a different version was already loaded in the current session
-if ("xgboost" %in% loadedNamespaces() &&
-    as.character(packageVersion("xgboost")) != target_xgb_ver) {
-  unloadNamespace("xgboost")
-}
-
-library(xgboost, lib.loc = xgb_lib)
-stopifnot(packageVersion("xgboost") == target_xgb_ver)
-packageVersion("xgboost")
+    target_xgb_ver <- "1.7.11.1"
+    r_ver <- as.character(getRversion())
+    
+    xgb_lib <- path.expand(file.path("~/R-libs", paste0("R-", r_ver, "-xgb17")))
+    dir.create(xgb_lib, recursive = TRUE, showWarnings = FALSE)
+    .libPaths(c(xgb_lib, .libPaths()))
+    
+    #Check existing installation directly
+    has_required_version <- file.exists(
+      file.path(xgb_lib, "xgboost", "DESCRIPTION")
+    ) && packageVersion("xgboost", lib.loc = xgb_lib) == target_xgb_ver
+    
+    #Install only if the required version is unavailable
+    if (!has_required_version) {
+      
+      if (!requireNamespace("remotes", quietly = TRUE)) {
+        install.packages("remotes", lib = xgb_lib, repos = "https://cloud.r-project.org")
+      }
+      
+      remotes::install_version(
+        "xgboost",
+        version = target_xgb_ver,
+        lib = xgb_lib,
+        repos = "https://cloud.r-project.org",
+        dependencies = TRUE,
+        upgrade = "never"
+      )
+    }
+    
+    #Load and verify
+    library(xgboost, lib.loc = xgb_lib)
+    stopifnot(getNamespaceVersion("xgboost") == target_xgb_ver)
 
 ## ----Globally Defined Variables-----------------------------------------------
 MAX_FU = 24*28 # Maximum Amount of Follow-up in Hours at 28 Days
@@ -245,6 +233,242 @@ censor_df <- censor_df |>
   mutate(
     year=as.factor(year)
   )
+
+## ----Faceted grids of covariate distributions --------------------------------
+
+#Predictors
+#These are the Covariates Outlined in the DAG
+predictor_names <- c(
+  #Fixed covariates
+  "age", "year", "bmi",
+  "first_hospital_id", "first_hospital_type",
+  "first_niv_device",
+  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
+  "elixhauser_index", 
+  
+  #Time since baseline
+  "time_block",
+  
+  #Code status and respiratory device
+  "code_status_category", "code_status_category_lag1", "code_status_category_lag2",
+  "device_category",      "device_category_lag1",      "device_category_lag2",
+  
+  #Vitals
+  "avg_temp", "avg_temp_lag1", "avg_temp_lag2",
+  "avg_map",  "avg_map_lag1",  "avg_map_lag2",
+  "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
+  
+  #Labs 
+  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
+  "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
+  "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
+  "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
+  "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
+  "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
+  "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
+  "avg_sf_raw",    "avg_sf_raw_lag1",    "avg_sf_raw_lag2",
+  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2",
+  
+  #SOFA
+  "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",
+  "sofa_liver",       "sofa_liver_lag1",       "sofa_liver_lag2",
+  "sofa_coagulation", "sofa_coagulation_lag1", "sofa_coagulation_lag2",
+  "sofa_kidney",      "sofa_kidney_lag1",      "sofa_kidney_lag2",
+  
+  #Medication
+  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
+  "naloxone",              "naloxone_lag1",              "naloxone_lag2"
+)
+
+
+#Define output directories
+output_dir <- file.path(project_location, paste0(site, "_project_output"))
+graph_dir <- file.path(output_dir, "graphs")
+
+dir.create(graph_dir, recursive = TRUE, showWarnings = FALSE)
+
+#All predictors except time block itself
+covariates <- setdiff(predictor_names, "time_block")
+
+#Fixed covariates
+fixed_vars <- c(
+  "age", "year", "bmi",
+  "first_hospital_id", "first_hospital_type", "first_niv_device",
+  "pulmonary_vasc", "renal_failure", "liver_disease",
+  "metastatic_cancer", "lung_disease", "elixhauser_index"
+)
+
+#Continuous covariates including their lagged versions
+continuous_vars <- covariates[
+  sub("_lag[12]$", "", covariates) %in% c(
+    "age", "bmi", "elixhauser_index",
+    "avg_temp", "avg_map", "avg_hr",
+    "avg_sodium", "avg_potassium", "avg_wbc",
+    "avg_bicarb", "avg_sf_raw"
+  )
+]
+
+#Categorical covariates
+categorical_vars <- setdiff(covariates, continuous_vars)
+
+#Create a separate dataset for distribution checks
+#Include all available patient-blocks through hour 24 before cloning
+distribution_df <- censor_df %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(time_block >= 2, time_block <= 24) %>%
+  dplyr::select(patient_id, time_block, dplyr::all_of(covariates)) %>%
+  dplyr::arrange(patient_id, time_block)
+
+#Create empty lists for storing summary tables
+continuous_tables <- list()
+categorical_tables <- list()
+
+#Save all distribution plots into one PDF
+pdf(
+  file.path(graph_dir, "covariate_distributions.pdf"),
+  width = 14,
+  height = 11
+)
+
+#Loop through all covariates
+for (var in covariates) {
+  
+  #Extract current covariate
+  temp_df <- distribution_df %>%
+    dplyr::transmute(
+      patient_id,
+      period = as.character(time_block),
+      value = .data[[var]]
+    )
+  
+  #Overall distribution
+  #Fixed covariates: one observation per patient
+  #Varying covariates: all patient-blocks
+  overall_df <- temp_df
+  
+  if (var %in% fixed_vars) {
+    overall_df <- overall_df %>%
+      dplyr::distinct(patient_id, .keep_all = TRUE)
+  }
+  
+  overall_df <- overall_df %>%
+    dplyr::mutate(period = "Overall")
+  
+  #Combine overall and block-specific observations
+  temp_df <- dplyr::bind_rows(overall_df, temp_df) %>%
+    dplyr::mutate(
+      period = factor(
+        period,
+        levels = c("Overall", as.character(seq(2, 24, 2)))
+      )
+    )
+  
+  #Continuous covariates
+  if (var %in% continuous_vars) {
+    
+    #Summary statistics
+    continuous_tables[[var]] <- temp_df %>%
+      dplyr::group_by(period) %>%
+      dplyr::summarise(
+        covariate = var,
+        total_n = dplyr::n(),
+        missing_n = sum(is.na(value)),
+        missing_pct = round(mean(is.na(value)) * 100, 2),
+        mean = round(mean(value, na.rm = TRUE), 2),
+        sd = round(sd(value, na.rm = TRUE), 2),
+        min = round(quantile(value, 0, na.rm = TRUE), 2),
+        q1 = round(quantile(value, 0.25, na.rm = TRUE), 2),
+        median = round(median(value, na.rm = TRUE), 2),
+        q3 = round(quantile(value, 0.75, na.rm = TRUE), 2),
+        max = round(quantile(value, 1, na.rm = TRUE), 2),
+        .groups = "drop"
+      )
+    
+    #Histogram showing percentage of nonmissing observations
+    plot_df <- temp_df %>%
+      dplyr::group_by(period) %>%
+      dplyr::mutate(
+        plot_weight = 100 / max(1, sum(!is.na(value)))
+      ) %>%
+      dplyr::ungroup()
+    
+    p <- ggplot(plot_df, aes(x = value, weight = plot_weight)) +
+      geom_histogram(
+        bins = 30,
+        fill = "steelblue",
+        color = "white",
+        na.rm = TRUE
+      ) +
+      facet_wrap(~period, ncol = 4, drop = FALSE) +
+      labs(
+        title = paste("Distribution of", var),
+        x = var,
+        y = "Percentage (%)"
+      ) +
+      theme_bw()
+    
+  } else {
+    
+    #Categorical covariates
+    #Include missing values as a separate category
+    categorical_tables[[var]] <- temp_df %>%
+      dplyr::mutate(
+        category = dplyr::coalesce(as.character(value), "Missing")
+      ) %>%
+      dplyr::count(period, category, name = "n") %>%
+      dplyr::group_by(period) %>%
+      dplyr::mutate(
+        covariate = var,
+        total_n = sum(n),
+        pct = round(100 * n / total_n, 2)
+      ) %>%
+      dplyr::ungroup()
+    
+    #Bar plot showing percentage of each category
+    p <- ggplot(
+      categorical_tables[[var]],
+      aes(x = category, y = pct)
+    ) +
+      geom_col(fill = "steelblue") +
+      facet_wrap(~period, ncol = 4, drop = FALSE) +
+      labs(
+        title = paste("Distribution of", var),
+        x = var,
+        y = "Percentage (%)"
+      ) +
+      theme_bw() +
+      theme(
+        axis.text.x = element_text(angle = 45, hjust = 1)
+      )
+  }
+  
+  print(p)
+}
+
+dev.off()
+
+#Combine continuous covariate summary tables
+continuous_distribution <- dplyr::bind_rows(continuous_tables) %>%
+  dplyr::relocate(covariate, period)
+
+#Combine categorical covariate summary tables
+categorical_distribution <- dplyr::bind_rows(categorical_tables) %>%
+  dplyr::relocate(covariate, period, category, total_n, n, pct)
+
+#Save summary tables
+readr::write_csv(
+  continuous_distribution,
+  file.path(output_dir, "continuous_covariate_distributions.csv")
+)
+
+readr::write_csv(
+  categorical_distribution,
+  file.path(output_dir, "categorical_covariate_distributions.csv")
+)
+
+## ----End Faceted grids of covariate distributions ----------------------------
+
+
 ## ----Create Cloned Datasets---------------------------
 
 clone0 <- copy(censor_df)[, icu_arm:=0]
@@ -630,50 +854,6 @@ event_levels <- c(
 calc_weights$adherence_cat <- factor(
   calc_weights$adherence_cat,
   levels = event_levels
-)
-
-#Predictors
-#These are the Covariates Outlined in the DAG
-predictor_names <- c(
-  #Fixed covariates
-  "age", "year", "bmi",
-  "first_hospital_id", "first_hospital_type",
-  "first_niv_device",
-  "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
-  "elixhauser_index", 
-  
-  #Time since baseline
-  "time_block",
-  
-  #Code status and respiratory device
-  "code_status_category", "code_status_category_lag1", "code_status_category_lag2",
-  "device_category",      "device_category_lag1",      "device_category_lag2",
-  
-  #Vitals
-  "avg_temp", "avg_temp_lag1", "avg_temp_lag2",
-  "avg_map",  "avg_map_lag1",  "avg_map_lag2",
-  "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
-  
-  #Labs 
-  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
-  "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
-  "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
-  "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
-  "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
-  "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
-  "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
-  "avg_sf_raw",    "avg_sf_raw_lag1",    "avg_sf_raw_lag2",
-  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2",
-  
-  #SOFA
-  "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",
-  "sofa_liver",       "sofa_liver_lag1",       "sofa_liver_lag2",
-  "sofa_coagulation", "sofa_coagulation_lag1", "sofa_coagulation_lag2",
-  "sofa_kidney",      "sofa_kidney_lag1",      "sofa_kidney_lag2",
-  
-  #Medication
-  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
-  "naloxone",              "naloxone_lag1",              "naloxone_lag2"
 )
 
 #Pt Row count before filling with median
