@@ -2964,7 +2964,9 @@ assembled_df <- assembled_df %>%
 
 #All-missing code-status histories also become FULL.
 assembled_df <- assembled_df %>%
-  mutate(code_status_category = coalesce(code_status_category, "FULL"))
+  mutate(
+    code_status_category = coalesce(code_status_category, "Full"), 
+    code_status_category = if_else(code_status_category=='Other', 'Full', code_status_category))
 
 # -----------------  Start adding lagging variables
 

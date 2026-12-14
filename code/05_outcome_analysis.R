@@ -99,7 +99,7 @@ cohort_counts <- read_csv(
 
 #'
 ##----Read in Analytic Data and Finalize--------------------------------------------
-analytic_cohort <- raw_dfs$analytic_cohort
+analytic_df <- raw_dfs$analytic_df
 
 ## ----Fit a pooled logistic regression-----------------------------------------
 #Define Covariates
@@ -114,7 +114,7 @@ covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type
 
 outcome_formula <- stats::reformulate(
   termlabels = c("icu_arm", "factor(time_block)", setdiff(covariates, "time_block")),
-  response = "death_or_hospice_by_28d"
+  response = "death_or_hospice_by_28d" #This is at the Block Level
 )
 
 message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
@@ -123,7 +123,8 @@ timing <- system.time({
     formula = outcome_formula,
     data = analytic_df,
     weights = analytic_df$block_ipcw,
-    family = binomial(link = "logit")
+    family = binomial(link = "logit"), 
+    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
   )
 })
 message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
@@ -250,16 +251,7 @@ analytic_df$p_hat <- predict(
   type = "response"
 )
 
-write_csv(analytic_df, paste0(project_location, '/private_tables/analytic_df.csv'))
-
-#Estimate the overall probability of death/hospice during a given period
-cum_incidence_tab <- analytic_df %>% 
-  dplyr::group_by(icu_arm, time_block) %>% 
-  dplyr::summarise(
-    block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
-    .groups = "drop"
-  ) %>% 
-  dplyr::arrange(icu_arm, time_block)
+write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
 
 #Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
 cum_incidence_tab <- analytic_df %>%
@@ -267,11 +259,11 @@ cum_incidence_tab <- analytic_df %>%
   dplyr::summarise(
     # Overall prob of death/hospice
     block_prob_death_hospice =
-      sum(block_ipcw * p_hat) / sum(block_ipcw),
+      sum(block_ipcw * p_hat, na.rm=T) / sum(block_ipcw, na.rm=T),
     # Overall prob of discharge (alive); NOTE: this is simply a proportion because we don't know the individual's prob. of alive discharge at 
     # any given period (our glm is binary)
     block_prob_live_discharge =
-      sum(block_ipcw * live_discharge) / sum(block_ipcw),
+      sum(block_ipcw * live_discharge, na.rm=T) / sum(block_ipcw, na.rm=T),
     .groups = "drop"
   ) %>%
   dplyr::arrange(icu_arm, time_block)
@@ -301,14 +293,11 @@ cum_incidence_day28 <- cum_incidence_tab %>%
   dplyr::filter(time_block == 672) %>%
   dplyr::select(icu_arm, cum_incidence)
 
-
-
-
 ## ----Prepare bootstrapping for confidence interval----------------------------
 
 #Random seed and repetition count
 set.seed(3953)
-B <- 200
+B <- 500
 
 #Modularize the bootstrapped reptitions
 estimate_day28 <- function(analytic_df) {
@@ -317,7 +306,9 @@ estimate_day28 <- function(analytic_df) {
     formula = outcome_formula,
     data = analytic_df,
     weights = block_ipcw,
-    family = binomial(link = "logit")
+    family = binomial(link = "logit"),
+    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
+
   )
   
   #Predict the probability of death/hospice for a given clone during a given period
@@ -331,7 +322,7 @@ estimate_day28 <- function(analytic_df) {
   cum_incidence_tab <- analytic_df %>% 
     dplyr::group_by(icu_arm, time_block) %>% 
     dplyr::summarise(
-      block_prob_death_hospice = (sum(block_ipcw * p_hat) / sum(block_ipcw)),
+      block_prob_death_hospice = (sum(block_ipcw * p_hat, na.rm=T) / sum(block_ipcw, na.rm=T)),
       .groups = "drop"
     ) %>% 
     dplyr::arrange(icu_arm, time_block)
@@ -341,10 +332,10 @@ estimate_day28 <- function(analytic_df) {
     dplyr::group_by(icu_arm, time_block) %>%
     dplyr::summarise(
       block_prob_death_hospice =
-        sum(block_ipcw * p_hat) / sum(block_ipcw),
+        sum(block_ipcw * p_hat, na.rm=T) / sum(block_ipcw, na.rm=T),
       
       block_prob_live_discharge =
-        sum(block_ipcw * live_discharge) / sum(block_ipcw),
+        sum(block_ipcw * live_discharge, na.rm=T) / sum(block_ipcw, na.rm=T),
       
       .groups = "drop"
     ) %>%
