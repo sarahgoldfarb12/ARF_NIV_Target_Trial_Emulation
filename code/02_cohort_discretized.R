@@ -7,21 +7,21 @@
   
   { # -----------------  Loading the required packages -----------------
     packages <- c(
-                  "lubridate", 
-                  "tidyverse", 
-                  "dplyr",
-                  "table1", 
-                  "broom", 
-                  "arrow", 
-                  "rvest", 
-                  "readr", 
-                  "fst", 
-                  "data.table", 
-                  "collapse", 
-                  "tictoc",
-                  "yaml",
-                  "rprojroot",
-                  "comorbidity")
+      "lubridate", 
+      "tidyverse", 
+      "dplyr",
+      "table1", 
+      "broom", 
+      "arrow", 
+      "rvest", 
+      "readr", 
+      "fst", 
+      "data.table", 
+      "collapse", 
+      "tictoc",
+      "yaml",
+      "rprojroot",
+      "comorbidity")
     
     install_if_missing <- function(package) {
       if (!require(package, character.only = TRUE)) {
@@ -2183,11 +2183,11 @@ antihypertensive_drip <- vary_chars %>%
                                                                "nitroprusside",
                                                                "labetalol",
                                                                "esmolol"),
-                     str_to_lower(trimws(mar_action_category)) %in% c("new bag", 
-                                                                      "rate change", 
-                                                                      "restarted", 
-                                                                      "rate verify"),
-                      med_dose>0) %>% 
+                     str_to_lower(trimws(mar_action_category)) %in% c("going",
+                                                                      "dose_change",
+                                                                      "start",
+                                                                      "verify"),
+                     med_dose>0) %>% 
               distinct(), 
             by = join_by(patient_id, 
                          block_start <= admin_dttm, 
@@ -2214,10 +2214,10 @@ naloxone <- vary_chars %>%
                      admin_dttm,
                      med_dose) %>% 
               filter(med_category %in% c("naloxone"),
-                     str_to_lower(trimws(mar_action_category)) %in% c("new bag", 
-                                                                      "rate change", 
-                                                                      "restarted", 
-                                                                      "rate verify"),
+                     str_to_lower(trimws(mar_action_category)) %in% c("going",
+                                                                      "dose_change",
+                                                                      "start",
+                                                                      "verify"),
                      med_dose>0) %>% 
               distinct(), 
             by = join_by(patient_id, 
@@ -2720,7 +2720,7 @@ assembled_df <- assembled_df %>%
   group_by(patient_id, hospital_block_id) %>%
   mutate(
     block_end = t_0 + hours(time_block),
-    block_start = lag(block_end, default = first(t_0))
+    block_start = lag(block_end, default = first(block_end) - hours(2))
   ) %>%
   #fill in based on the last available value at time of assignment
   tidyr::fill(
@@ -2957,7 +2957,7 @@ vars <- c(
 )
 
 assembled_df <- assembled_df %>%
- # Impute 0 where missing
+  # Impute 0 where missing
   mutate(across(all_of(vars), ~ coalesce(.x, 0)))
 
 ##Impute miscellaneous variables
@@ -3008,7 +3008,7 @@ varying_cols <- c(
 
 assembled_df <- assembled_df %>%
   group_by(patient_id, hospital_block_id) %>%
-  arrange(block_start, .by_group = TRUE) %>%
+  arrange(time_block, .by_group = TRUE) %>%
   mutate(
     across(
       all_of(varying_cols),
@@ -3022,6 +3022,19 @@ assembled_df <- assembled_df %>%
   ungroup()
 
 rm(varying_cols)
+
+#Create residual missingness indicators after imputation and lagging
+missing_cols <- dplyr::select(
+  assembled_df, year, age:elixhauser_count, unit_location:naloxone,
+  dplyr::ends_with("_raw"), dplyr::matches("_lag[12]$"),
+  -dplyr::matches("_missing(_lag[12])?$")
+)
+
+flag_names <- sub("(_lag[12])_missing$", "_missing\\1",
+                  paste0(names(missing_cols), "_missing"))
+
+assembled_df[flag_names] <- lapply(missing_cols, function(x) as.integer(is.na(x)))
+rm(missing_cols, flag_names)
 
 # -----------------  Start exporting data
 
@@ -3039,5 +3052,12 @@ write_csv(assembled_df, paste0(project_location, "/private_tables/assembled_df.c
 
 
 # -----------------  End exporting data
+
+
+
+
+
+
+
 
 
