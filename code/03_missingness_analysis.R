@@ -19,7 +19,10 @@ n_unique_pts = length(unique(block0$patient_id))
 stopifnot(n_unique_pts == dim(block0)[1])
 
 #Original covariates only
-varying_cols <- names(select(block0, unit_location:naloxone))
+varying_cols <-  c("unit_location" , "code_status_category", 
+                  "device_category", "avg_temp", "avg_map", "avg_hr", "avg_sodium", "avg_potassium", 
+                  "avg_wbc",  "avg_bicarb",  "avg_lactate",   "avg_pco2",  "avg_ph", "avg_sf", "avg_sf_raw",                
+                  "avg_pf", "sofa_brain", "sofa_liver", "sofa_coagulation", "sofa_kidney", "antihypertensive_drip", "naloxone")    
 fixed_cols <- names(select(block0, year:elixhauser_count))
 
 # ----------------- Variable types
@@ -83,7 +86,7 @@ missingness_per_patient <- tibble(
   count(n_missing_vars, name = "n_patients") %>%
   tidyr::complete(n_missing_vars = 0:10, fill = list(n_patients = 0)) %>%
   arrange(n_missing_vars) %>% 
-  mutate(pct_patients = round(100*n_patients/dim(block2)[1], 2))
+  mutate(pct_patients = round(100*n_patients/dim(block0)[1], 2))
 
 print(missingness_per_patient, n = Inf)
 
