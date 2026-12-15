@@ -276,9 +276,8 @@ predictor_names <- c(
   "sofa_kidney",      "sofa_kidney_lag1",      "sofa_kidney_lag2",
   
   #Medication
-  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2",
-  "naloxone",              "naloxone_lag1",              "naloxone_lag2"
-)
+  "antihypertensive_drip", "antihypertensive_drip_lag1", "antihypertensive_drip_lag2")
+  #"naloxone",              "naloxone_lag1",              "naloxone_lag2" #Only 7 Patients in Each Group; Will Exclude
 
 
 #Define output directories

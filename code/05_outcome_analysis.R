@@ -109,7 +109,7 @@ covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type
   "avg_hr_baseline",  "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
   "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
   "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
-  "antihypertensive_drip_baseline", "naloxone_baseline")
+  "antihypertensive_drip_baseline")
 
 
 outcome_formula <- stats::reformulate(
