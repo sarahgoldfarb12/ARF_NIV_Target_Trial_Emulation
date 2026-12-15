@@ -2353,7 +2353,7 @@ naloxone <- bind_rows(drip_events, block_events) %>%
     .by =c('hospital_block_id', 'time_block')
   ) |>
   slice(1, .by=c('hospital_block_id', 'time_block')) |>
-  select(hospital_block_id, time_block, antihypertensive_drip)
+  select(hospital_block_id, time_block, naloxone)
 
 vary_chars <- vary_chars %>%
   left_join(naloxone, by = c("hospital_block_id", "time_block")) |>
