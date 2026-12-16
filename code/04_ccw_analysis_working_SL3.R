@@ -705,7 +705,7 @@ to_tab <- c(
   "first_niv_device",
   "ed_hours",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
-  "elixhauser_index", "elixhauser_count",
+  "elixhauser_index", "elixhauser_count", "albumin_baseline"
   
   #Code status and respiratory device
   "code_status_category_baseline", 
