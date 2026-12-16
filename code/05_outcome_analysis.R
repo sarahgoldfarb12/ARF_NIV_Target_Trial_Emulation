@@ -106,7 +106,7 @@ analytic_df <- raw_dfs$analytic_df
 covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type",           
   "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
   "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
-  "avg_hr_baseline",  "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
+  "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
   "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
   "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
   "antihypertensive_drip_baseline")
