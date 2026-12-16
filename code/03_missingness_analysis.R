@@ -36,7 +36,7 @@ categorical_cols <- c(
   "unit_location", "code_status_category", "device_category",
   "sofa_brain", "sofa_liver", "sofa_coagulation", "sofa_kidney",
   "discharge_category",
-  "year" 
+  "year", "albumin_baseline"
 )
 
 # ----------------- Identify missing values

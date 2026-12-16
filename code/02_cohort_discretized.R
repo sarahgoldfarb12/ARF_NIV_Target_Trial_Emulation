@@ -289,7 +289,6 @@ baseline_chars <- final_cohort |>
     first_trach_dttm,
     first_vasoactive_dttm=first_vasoactive_time,
     first_crrt_dttm
-    
   ) %>% 
   mutate(year = as.integer(year(niv_start))) %>% 
   
@@ -3038,6 +3037,7 @@ assembled_df <- assembled_df %>%
     weight_kg, 
     height_cm,
     bmi,
+    albumin_baseline,
     pulmonary_vasc,
     renal_failure,
     liver_disease,
