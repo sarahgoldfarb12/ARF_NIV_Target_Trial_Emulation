@@ -889,7 +889,8 @@ vary_chars <- vary_chars %>%
   ungroup() %>%
   select(-avg_hr_t0)
 
-
+RR_MIN <- outlier_thresholds$lower_limit[outlier_thresholds$variable_name == "rr"]
+RR_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "rr"]
 ##respiratory rate
 avg_rr <- vary_chars %>% 
   left_join(clif_vitals %>% 
@@ -899,7 +900,7 @@ avg_rr <- vary_chars %>%
                      vital_category,
                      vital_value) %>%
               filter(str_to_lower(trimws(vital_category)) == "respiratory_rate",
-                     vital_value >= 0 & vital_value <= 300) %>%
+                     vital_value >= RR_MIN & vital_value <= RR_MAX) %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
@@ -936,7 +937,7 @@ rr_t0 <- vary_chars %>%
                      vital_category,
                      vital_value) %>%
               filter(str_to_lower(trimws(vital_category)) == "respiratory_rate",
-                     vital_value >= 0 & vital_value <= 300) %>%
+                     vital_value >= RR_MIN & vital_value <= RR_MAX) %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%

@@ -22,5 +22,6 @@ wbc,0,500
 potassium,1,15
 bicarb,1,50
 lactate,0,30
-hr,0,300
+hr,0,300,
+rr, 0, 50,
 sodium,80,210
