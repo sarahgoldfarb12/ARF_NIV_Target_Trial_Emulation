@@ -2955,8 +2955,8 @@ assembled_df <- assembled_df %>%
     #time to any event: if placed, then it is time to death or hospice, of day 28
     time_to_event = case_when(
       is.na(treatment) ~ time_to_assignment,
-      !is.na(treatment) & !is.na(discharge_death_hospice_dttm_by_28d),
-      TRUE ~ MAX_FU
+      !is.na(death_or_hospice_dttm_by_28d) ~ death_or_hospice_dttm_by_28d,
+      TRUE ~ as.POSIXct(t_0 + dhours(MAX_FU))
     )
   ) %>%
   filter(block_start < time_to_event) %>%
