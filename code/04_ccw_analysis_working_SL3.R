@@ -241,7 +241,7 @@ censor_df <- censor_df |>
 #These are the Covariates Outlined in the DAG
 predictor_names <- c(
   #Fixed covariates
-  "age", "year", "bmi",
+  "age", "year", "bmi", "albumin_baseline",
   "first_hospital_id", "first_hospital_type",
   "first_niv_device",
   "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
@@ -258,7 +258,7 @@ predictor_names <- c(
   "avg_temp", "avg_temp_lag1", "avg_temp_lag2",
   "avg_map",  "avg_map_lag1",  "avg_map_lag2",
   "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
-  "avg_rr",   "avg_rr_lag1",   "avg_rr_lag2"
+  "avg_rr",   "avg_rr_lag1",   "avg_rr_lag2",
   
   #Labs 
   "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
