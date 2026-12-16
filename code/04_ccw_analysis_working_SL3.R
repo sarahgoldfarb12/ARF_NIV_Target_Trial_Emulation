@@ -1268,7 +1268,7 @@ write_csv(weight_tbl, paste0(project_location, '/', site, '_project_output/raw_i
 
 
 #Winsorize Weights to the 1st and 99th percentiles
-probs <- c(0.001, 0.999)
+probs <- c(0.01, 0.99)
 bounds <- quantile(analytic_df$block_ipcw, probs = probs, na.rm = TRUE, names = FALSE)
 
 analytic_df <- analytic_df |>
@@ -1284,6 +1284,7 @@ wt_plot <- ggplot(analytic_df %>% filter(time_block<=24), aes(x = trimmed_block_
     y = "Count"
   ) +
   theme_bw()
+
 ggsave(
   filename = file.path(paste0(project_location, '/', site, '_project_output/graphs/trimmed_weight_plot.pdf')) ,
   plot = last_plot()
@@ -1308,7 +1309,7 @@ write_csv(weight_tbl, paste0(project_location, '/', site, '_project_output/trimm
 #For the example where both clones are censored or both clones are included we will discard for now
 balance_data <- analytic_df %>%
   mutate(
-    final_ipcw_weight=block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
+    final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
     )
   ) |>
   filter(
@@ -1335,7 +1336,7 @@ balance_vars <- c(
 bal <- bal.tab(
   reformulate(balance_vars, response = "icu_arm"),
   data = balance_data,
-  weights = balance_data$block_ipcw,
+  weights = balance_data$trimmed_block_ipcw,
   method = "weighting",
   estimand = "ATE",
   un = TRUE,
@@ -1368,7 +1369,7 @@ ggsave(
 #- Balance Data Focused on Those Who Adhered (Per Protocol) and All Block
 balance_data <- analytic_df %>%
   mutate(
-    final_ipcw_weight=block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
+    final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
     )
   ) |>
   filter(
@@ -1384,7 +1385,7 @@ balance_data <- analytic_df %>%
 bal <- bal.tab(
   reformulate(balance_vars, response = "icu_arm"),
   data = balance_data,
-  weights = balance_data$block_ipcw,
+  weights = balance_data$trimmed_block_ipcw,
   method = "weighting",
   estimand = "ATE",
   un = TRUE,
@@ -1418,7 +1419,7 @@ ggsave(
 #- Balance Data Focused on Those Who Adhered (Per Protocol)
 balance_data <- analytic_df %>%
   mutate(
-    final_ipcw_weight=block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
+    final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
     )
   ) |>
   filter(
