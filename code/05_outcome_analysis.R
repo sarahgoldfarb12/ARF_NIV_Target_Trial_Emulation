@@ -114,7 +114,7 @@ covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type
 
 outcome_formula <- stats::reformulate(
   termlabels = c("icu_arm", "factor(time_block)", setdiff(covariates, "time_block")),
-  response = "death_or_hospice_by_28d" #This is at the Block Level
+  response = "death_or_hospice_by_28d" #This is at the Block Level, those discharged alive and not to hospice before day 28 are assumed alive at day 28 and get 0 (never have event)
 )
 
 message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))

@@ -61,6 +61,9 @@
     
     # Device names that are included as NIV
     NIV_NAMES <- global_config$niv_devices 
+
+    #MAXIMUM FOLLOW-UP Time is 28 days
+    MAX_FU = 24*28 #In hours
     
     rm(config, global_config)
   } # -----------------  End loading local config
@@ -2899,7 +2902,7 @@ assembled_df <- vary_chars %>%
         .groups = "drop"
       ) %>%
       #After t_0 + 24 hours, expand the time periods to t_0 + 28 days of in intervals of one days. 
-      crossing(time_block = seq(48, 672, by = 24)) %>%
+      crossing(time_block = seq(48, MAX_FU, by = 24)) %>%
       select(patient_id, hospital_block_id, t_0, time_block)
   ) %>% 
   arrange(patient_id, hospital_block_id, time_block)
@@ -2949,10 +2952,11 @@ assembled_df <- assembled_df %>%
   ) %>%
   mutate(
     #time to any event: if never placed, then it is time to discharge to ward, home, or t_0 + 24 hours (whichever occurs first)
-    #time to any event: if placed, then it is time to death, hospice, discharge from hospital, or adminsitrative censoring 
+    #time to any event: if placed, then it is time to death or hospice, of day 28
     time_to_event = case_when(
       is.na(treatment) ~ time_to_assignment,
-      TRUE ~ discharge_death_hospice_dttm_by_28d
+      !is.na(treatment) & !is.na(discharge_death_hospice_dttm_by_28d),
+      TRUE ~ MAX_FU
     )
   ) %>%
   filter(block_start < time_to_event) %>%
