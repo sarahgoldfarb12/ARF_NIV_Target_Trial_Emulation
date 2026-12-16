@@ -212,7 +212,7 @@
     
     cat("---Vitals starting...\n")
     clif_vitals <- clif_vitals |>
-      filter(vital_category %in% c("temp_c","heart_rate","map","spo2", "height_cm", "weight_kg")) |>
+      filter(vital_category %in% c("temp_c","heart_rate","map","spo2", "height_cm", "weight_kg", "respiratory_rate")) |>
       inner_join(hospital_block_key_obj, by = c("hospitalization_id")) |>
       compute()
     cat("---Vitals complete!\n")
@@ -889,6 +889,75 @@ vary_chars <- vary_chars %>%
   ungroup() %>%
   select(-avg_hr_t0)
 
+
+##respiratory rate
+avg_rr <- vary_chars %>% 
+  left_join(clif_vitals %>% 
+              collect() %>% 
+              select(patient_id,
+                     recorded_dttm, 
+                     vital_category,
+                     vital_value) %>%
+              filter(str_to_lower(trimws(vital_category)) == "respiratory_rate",
+                     vital_value >= 0 & vital_value <= 300) %>%
+              distinct(),
+            by = "patient_id",
+            relationship = "many-to-many") %>%
+  group_by(patient_id, 
+           hospital_block_id, 
+           time_block) %>% 
+  filter(recorded_dttm >= block_start & recorded_dttm < block_end) %>% 
+  summarise(avg_rr = if_else(all(is.na(vital_value)), NA_real_, mean(vital_value, na.rm = TRUE)),
+            .groups = "drop") 
+
+vary_chars <- vary_chars %>% 
+  left_join(avg_rr, 
+            by = c("patient_id",
+                   "hospital_block_id",
+                   "time_block")) %>%
+  group_by(hospital_block_id) %>%
+  arrange(time_block, .by_group = TRUE) %>%
+  tidyr::fill(avg_rr, .direction = "down") %>%
+  ungroup() 
+
+#Borrow respiratory rate from ADT ED arrival (start_ed) to t_0 for remaining leading missing avg_rr
+rr_t0 <- vary_chars %>% 
+  filter(time_block == 0) %>%
+  select(patient_id, hospital_block_id, t_0) %>%
+  distinct() %>%
+  left_join(final_cohort %>%
+              select(patient_id, hospital_block_id, start_ed) %>%
+              distinct(),
+            by = c("patient_id", "hospital_block_id")) %>%
+  left_join(clif_vitals %>% 
+              collect() %>% 
+              select(patient_id,
+                     recorded_dttm, 
+                     vital_category,
+                     vital_value) %>%
+              filter(str_to_lower(trimws(vital_category)) == "respiratory_rate",
+                     vital_value >= 0 & vital_value <= 300) %>%
+              distinct(),
+            by = "patient_id",
+            relationship = "many-to-many") %>%
+  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  group_by(patient_id, hospital_block_id) %>% 
+  summarise(avg_rr_t0 = mean(vital_value, na.rm = TRUE),
+            .groups = "drop")
+
+vary_chars <- vary_chars %>% 
+  left_join(rr_t0,
+            by = c("patient_id",
+                   "hospital_block_id")) %>%
+  group_by(patient_id, hospital_block_id) %>%
+  arrange(time_block, .by_group = TRUE) %>%
+  mutate(avg_rr = if_else(
+    is.na(avg_rr) & cumsum(!is.na(avg_rr)) == 0,
+    avg_rr_t0,
+    avg_rr
+  )) %>%
+  ungroup() %>%
+  select(-avg_rr_t0)
 
 #Sodium
 SODIUM_MIN <- outlier_thresholds$lower_limit[outlier_thresholds$variable_name == "sodium"]
@@ -2942,6 +3011,7 @@ assembled_df <- assembled_df %>%
     avg_temp,
     avg_map,
     avg_hr,
+    avg_rr,
     avg_sodium,
     avg_potassium,
     avg_wbc,
@@ -3104,6 +3174,7 @@ varying_cols <- c(
   "avg_temp",
   "avg_map",
   "avg_hr",
+  "avg_rr",
   "avg_sodium",
   "avg_potassium",
   "avg_wbc",

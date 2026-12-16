@@ -193,6 +193,7 @@ baseline_vars <- c(
   "avg_temp", 
   "avg_map",  
   "avg_hr",   
+  "avg_rr",
   
   #Labs 
   "avg_sodium",    
@@ -257,6 +258,7 @@ predictor_names <- c(
   "avg_temp", "avg_temp_lag1", "avg_temp_lag2",
   "avg_map",  "avg_map_lag1",  "avg_map_lag2",
   "avg_hr",   "avg_hr_lag1",   "avg_hr_lag2",
+  "avg_rr",   "avg_rr_lag1",   "avg_rr_lag2"
   
   #Labs 
   "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
@@ -301,7 +303,7 @@ fixed_vars <- c(
 continuous_vars <- covariates[
   sub("_lag[12]$", "", covariates) %in% c(
     "age", "bmi", "elixhauser_index",
-    "avg_temp", "avg_map", "avg_hr",
+    "avg_temp", "avg_map", "avg_hr", "avg_rr",
     "avg_sodium", "avg_potassium", "avg_wbc",
     "avg_bicarb", "avg_sf_raw"
   )
@@ -712,7 +714,8 @@ to_tab <- c(
   #Vitals
   "avg_temp_baseline", 
   "avg_map_baseline",  
-  "avg_hr_baseline",   
+  "avg_hr_baseline", 
+  "avg_rr_baseline",  
   #Labs 
   "avg_sodium_baseline",    
   "avg_potassium_baseline",
@@ -778,7 +781,8 @@ nonnorm = c(
   #Vitals
   "avg_temp_baseline", 
   "avg_map_baseline",  
-  "avg_hr_baseline",   
+  "avg_hr_baseline", 
+  "avg_rr_baseline",  
   #Labs 
   "avg_sodium_baseline",    
   "avg_potassium_baseline",
@@ -1322,7 +1326,7 @@ balance_vars <- c(
   "age", "year", "bmi", "first_hospital_id" , "first_hospital_type",           
   "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
   "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
-  "avg_hr_baseline",  "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
+  "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
   "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
   "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
   "antihypertensive_drip_baseline", "naloxone_baseline"             

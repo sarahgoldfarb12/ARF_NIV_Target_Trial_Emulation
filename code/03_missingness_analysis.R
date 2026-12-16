@@ -20,7 +20,7 @@ stopifnot(n_unique_pts == dim(block0)[1])
 
 #Original covariates only
 varying_cols <-  c("unit_location" , "code_status_category", 
-                  "device_category", "avg_temp", "avg_map", "avg_hr", "avg_sodium", "avg_potassium", 
+                  "device_category", "avg_temp", "avg_map", "avg_hr", "avg_rr", "avg_sodium", "avg_potassium", 
                   "avg_wbc",  "avg_bicarb",  "avg_lactate",   "avg_pco2",  "avg_ph", "avg_sf", "avg_sf_raw",                
                   "avg_pf", "sofa_brain", "sofa_liver", "sofa_coagulation", "sofa_kidney", "antihypertensive_drip", "naloxone")    
 fixed_cols <- names(select(block0, year:elixhauser_count))
@@ -148,7 +148,7 @@ write_csv(missingness_all_blocks, paste0(project_location, '/', site, '_project_
 
 missing_vars <- c(
   "avg_wbc", "avg_potassium", "avg_bicarb",
-  "avg_temp", "avg_map"
+  "avg_temp", "avg_map", "avg_rr"
 )
 
 # Count missing time blocks separately for each patient and variable
