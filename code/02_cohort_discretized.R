@@ -469,7 +469,7 @@ baseline_chars <- baseline_chars |>
 
 # -----------------  Defining varying characteristics table
 
-##Create scaffold of 2 hour time blocks
+##Create scaffold of 2 hour time blocks; # starting at the 4 hours assessment period when NIV starts through 24 hour after
 vary_chars <- baseline_chars %>% 
   select(patient_id, hospital_block_id, t_0) %>%
   crossing(time_block = as.integer(seq(-4,22,by = 2))) %>%
