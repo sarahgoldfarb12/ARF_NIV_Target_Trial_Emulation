@@ -255,7 +255,7 @@ analytic_df$p_hat <- predict(
 
 #Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
 baseline_df <- analytic_df |>
-  select(c(covariates, 'hospital_block_id')) |>
+  select(all_of(c(covariates, 'hospital_block_id'))) |>
   filter(time_block == min(time_block)) |>
   distinct(hospital_block_id, .keep_all = TRUE) 
 
@@ -295,9 +295,27 @@ cum_risk <- hazard_preds |>
 final_risk <- cum_risk |>
   filter(time_block == max(time_block))
 
-risk_diff <- final_risk$risk[final_risk$icu_arm == 1] - final_risk$risk[final_risk$icu_arm == 0]
+risk_0 <- final_risk$risk[final_risk$icu_arm == 0]
+risk_1 <- final_risk$risk[final_risk$icu_arm == 1]
+
+risk_diff <- risk_1 - risk_0
+rr <- risk_1 / risk_0
+
+print(risk_diff)
+print(rr)
+
+# Clean summary table of the contrast
+contrast_summary <- data.frame(
+  time_block = max(final_risk$time_block, na.rm = TRUE),
+  risk_arm_1 = risk_1,
+  risk_arm_0 = risk_0,
+  risk_diff = risk_diff,
+  risk_ratio = rr
+)
+
 
 write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
+write_csv(contrast_summary, paste0(project_location, '/', site, '_project_output/contrast_summary.csv'))
 
 
 #Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
