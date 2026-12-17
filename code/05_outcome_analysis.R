@@ -255,7 +255,7 @@ analytic_df$p_hat <- predict(
 
 #Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
 baseline_df <- analytic_df |>
-  select(all_of(c(covariates, 'hospital_block_id'))) |>
+  select(all_of(c(covariates, 'hospital_block_id', 'trimmed_block_ipcw'))) |>
   filter(time_block == min(time_block)) |>
   distinct(hospital_block_id, .keep_all = TRUE) 
 
@@ -286,13 +286,36 @@ cum_risk <- hazard_preds |>
       .by = c(hospital_block_id, icu_arm)
     ) |>
     summarise(
-      risk = mean(risk_i, na.rm = TRUE),
+      risk = mean(risk_i, na.rm = TRUE), #Does this have to be a weighted mean?
       surv = mean(surv_i, na.rm = TRUE),
       .by = c(icu_arm, time_block)
     )
 
+  cum_risk_weighted <- hazard_preds |>
+    arrange(hospital_block_id, icu_arm, time_block) |>
+    mutate(
+      surv_i = cumprod(1 - estimate),
+      risk_i = 1 - surv_i,
+      .by = c(hospital_block_id, icu_arm)
+    ) |>
+    summarise(
+      risk = weighted.mean(risk_i, na.rm = TRUE, w=trimmed_block_ipcw), #Does this have to be a weighted mean?
+      surv = weighted.mean(surv_i, na.rm = TRUE, w=trimmed_block_ipcw),
+      .by = c(icu_arm, time_block)
+    )
+
+    'standardized_contrast <- function(fit, data, clone_var = "clone") {
+  dE <- data; dN <- data
+  dE[[clone_var]] <- factor("E", levels = levels(data[[clone_var]]))
+  dN[[clone_var]] <- factor("N", levels = levels(data[[clone_var]]))
+  pred_E <- predict(fit, newdata = dE, type = "response")
+  pred_N <- predict(fit, newdata = dN, type = "response")
+  c(E = weighted.mean(pred_E, w = data$IPCW, na.rm = TRUE),
+    N = weighted.mean(pred_N, w = data$IPCW, na.rm = TRUE))
+}'
+
 # 5. Get end-of-follow-up risk difference (Arm 1 vs Arm 0)
-final_risk <- cum_risk |>
+final_risk <- cum_risk_weighted |>
   filter(time_block == max(time_block))
 
 risk_0 <- final_risk$risk[final_risk$icu_arm == 0]
