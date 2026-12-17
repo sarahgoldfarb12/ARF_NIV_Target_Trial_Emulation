@@ -21,7 +21,8 @@ packages <- c(
                   "collapse", 
                   "magrittr",
                   "yaml",
-                  "this.path"
+                  "this.path",
+                  "marginaleffects"
                   )
     install_if_missing <- function(package) {
       if (!require(package, character.only = TRUE)) {
@@ -33,15 +34,6 @@ packages <- c(
     sapply(packages, install_if_missing)
     rm(packages, install_if_missing)
 
-  if (!requireNamespace("tlverse", quietly = TRUE)) {
-    if (!requireNamespace("devtools", quietly = TRUE)) {
-      install.packages("devtools")
-    } 
-    devtools::install_github("tlverse/tlverse")
-   }
-
-  library(tlverse)
-  library(sl3)
 ##--- 
 
 ## ----Globally Defined Variables-----------------------------------------------
@@ -103,7 +95,12 @@ analytic_df <- raw_dfs$analytic_df
 
 ## ----Fit a pooled logistic regression-----------------------------------------
 #Define Covariates
-covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
+#Add a Fleixble term for Time block
+analytic_df <- analytic_df |>
+  mutate(time_block2=time_block^2)
+
+
+covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
   "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
   "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
   "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
@@ -113,7 +110,7 @@ covariates <- c("age", "year", "bmi", "first_hospital_id" , "first_hospital_type
 
 
 outcome_formula <- stats::reformulate(
-  termlabels = c("icu_arm", "factor(time_block)", setdiff(covariates, "time_block")),
+  termlabels = covariates,
   response = "death_or_hospice_by_28d" #This is at the Block Level, those discharged alive and not to hospice before day 28 are assumed alive at day 28 and get 0 (never have event)
 )
 
@@ -245,13 +242,63 @@ readr::write_csv(
 ## ----End adding CONSORT diagram steps-----------------------------------------
 
 #Predict the probability of death/hospice for a given clone during a given period
+#Do wee need to do this Using G-Computation (marginalization)?
+# See: Noah Greifer: https://ngreifer.github.io/WeightIt/articles/estimating-effects.html
+# Use avg_comparisons from marginaleffects packagep <- predictions
+# Justification for Using Fixed Weights with SuperLeaner and then bootstrap: PMID28219110
+
 analytic_df$p_hat <- predict(
   outcome_fit,
   newdata = analytic_df,
   type = "response"
 )
 
+#Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
+baseline_df <- analytic_df |>
+  select(c(covariates, 'hospital_block_id')) |>
+  filter(time_block == min(time_block)) |>
+  distinct(hospital_block_id, .keep_all = TRUE) 
+
+gcomp_grid <- datagrid(
+  newdata = baseline_df,
+  icu_arm = c(0, 1),
+  time_block = sort(unique(analytic_df$time_block)),
+  time_block2 = NaN,
+  grid_type = "counterfactual"
+) |>
+  mutate(time_block2 = time_block^2)
+
+  # 3. Predict conditional hazards h_i(t) using marginaleffects::predictions()
+# (vcov = FALSE speeds up computation; use a cluster bootstrap for valid CIs)
+hazard_preds <- predictions(
+  outcome_fit,
+  newdata = gcomp_grid,
+  type = "response",
+  vcov = FALSE
+)
+
+# 4. Compute individual survival S_i(t), then average cumulative risk across baseline patients
+cum_risk <- hazard_preds |>
+    arrange(hospital_block_id, icu_arm, time_block) |>
+    mutate(
+      surv_i = cumprod(1 - estimate),
+      risk_i = 1 - surv_i,
+      .by = c(hospital_block_id, icu_arm)
+    ) |>
+    summarise(
+      risk = mean(risk_i, na.rm = TRUE),
+      surv = mean(surv_i, na.rm = TRUE),
+      .by = c(icu_arm, time_block)
+    )
+
+# 5. Get end-of-follow-up risk difference (Arm 1 vs Arm 0)
+final_risk <- cum_risk |>
+  filter(time_block == max(time_block))
+
+risk_diff <- final_risk$risk[final_risk$icu_arm == 1] - final_risk$risk[final_risk$icu_arm == 0]
+
 write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
+
 
 #Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
 cum_incidence_tab <- analytic_df %>%
