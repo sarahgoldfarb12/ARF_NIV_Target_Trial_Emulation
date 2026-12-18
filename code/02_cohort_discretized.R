@@ -2630,7 +2630,7 @@ mortality <- outcomes_chars %>%
   )
 
 
-#Alive discharge/censoring from hospital
+#Alive discharge
 discharge_censor <- outcomes_chars %>% 
   mutate(end_date = t_0 + days(28)) %>% 
   left_join(clif_hospitalization %>% 
