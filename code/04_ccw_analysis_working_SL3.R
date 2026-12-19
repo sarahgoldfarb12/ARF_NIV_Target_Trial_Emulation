@@ -977,6 +977,9 @@ timing <- system.time({
 })
 message(sprintf("Superlearner training finished in %.2f minutes.", timing[["elapsed"]] / 60))
 
+# Shut down workers immediately to free RAM/CPU for the rest of the script
+future::plan(future::sequential)
+
 sl_fit_object <- sl_fit$fit_object
 'saveRDS(sl_fit_object, file = paste0(project_location, "/private_tables/sl_fit.rds"), compress = "xz")'
 
