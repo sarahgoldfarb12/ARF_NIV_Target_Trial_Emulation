@@ -180,7 +180,8 @@
                   select(hospital_block_id, 
                          final_admission_dttm=block_start_admit, 
                          final_discharge_dttm=block_end_discharge,
-                         final_discharge_category=discharge_location) |>
+                         final_discharge_category=discharge_location,
+                         prior_1yr_admissions) |>
                   distinct(),
                 by = "hospital_block_id")
     
@@ -302,7 +303,8 @@ baseline_chars <- final_cohort |>
     first_crrt_dttm,
     final_admission_dttm,
     final_discharge_dttm,
-    final_discharge_category
+    final_discharge_category,
+    prior_1yr_admissions
   ) %>% 
   mutate(year = as.integer(year(niv_start))) %>% 
   
@@ -3190,14 +3192,15 @@ assembled_df <- assembled_df %>%
     death_or_hospice_dttm_by_28d, #Fixed dttm outcome variable for death or hospice,, NA if no ICU or stepdown placement.
     in_hosp_death, 
     hospice_discharge,
-     intubation_death_day7,
-        organ_support_day7,
-        organ_support_48hours,
-        resp_support_free_days28,
-        dc_on_resp_support, 
-        icu_days,
-        imc_days,
-        icu_or_imc_days
+    intubation_death_day7,
+    organ_support_day7,
+    organ_support_48hours,
+    resp_support_free_days28,
+    dc_on_resp_support, 
+    icu_days,
+    imc_days,
+    icu_or_imc_days,
+    prior_1yr_admissions #Negative Control Outcome
   )
 
 # -----------------  Start adding catch-all imputation rules

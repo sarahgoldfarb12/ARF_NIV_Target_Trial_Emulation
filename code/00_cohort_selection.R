@@ -255,6 +255,36 @@
                                                             block_start_admit, block_end_discharge, discharge_location)
                                                       ]
     
+
+#Add Negative Control of # OF Admits in Prior Year
+# 2. Deduplicate to one row per hospital_block_id and define the 1-year lookback window
+unique_blocks <- unique(
+  hospital_block_key[, .(patient_id, hospital_block_id, block_start_admit)]
+)
+unique_blocks[, window_start := block_start_admit - years(1)] # Use `block_start_admit - 365L` if Date class
+
+# 3. Non-equi join: count prior blocks for the same patient in [window_start, block_start_admit)
+prior_counts <- unique_blocks[
+  unique_blocks,
+  on = .(
+    patient_id,
+    block_start_admit >= window_start,
+    block_start_admit < block_start_admit
+  ),
+  .(prior_1yr_admissions = .N),
+  by = .EACHI
+][
+  , .(hospital_block_id = unique_blocks$hospital_block_id, prior_1yr_admissions)
+]
+
+# 4. Merge the count back onto hospital_block_key
+hospital_block_key[
+  prior_counts,
+  on = .(hospital_block_id),
+  prior_1yr_admissions := i.prior_1yr_admissions
+]
+
+    
     cat("End creating hospital blocks!\n")
   } # -----------------  End creating hospital blocks
   

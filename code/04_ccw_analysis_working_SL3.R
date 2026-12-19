@@ -261,15 +261,15 @@ predictor_names <- c(
   "avg_rr",   "avg_rr_lag1",   "avg_rr_lag2",
   
   #Labs 
-  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2",
-  "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
-  "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
-  "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
+  "avg_sodium",   # "avg_sodium_lag1",    "avg_sodium_lag2", #These do not change frequently
+  "avg_potassium", # "avg_potassium_lag1", "avg_potassium_lag2", #These do NOt Change Frequently 
+  "avg_wbc",       # "avg_wbc_lag1",       "avg_wbc_lag2",
+  "avg_bicarb",    # "avg_bicarb_lag1",    "avg_bicarb_lag2",
   "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
   "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
   "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
   "avg_sf_raw",    "avg_sf_raw_lag1",    "avg_sf_raw_lag2",
-  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2",
+  "avg_pf",        # "avg_pf_lag1",        "avg_pf_lag2", #These are Mostly Missing
   
   #SOFA
   "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",
@@ -1308,7 +1308,8 @@ weight_tbl <- analytic_df |>
   )
 write_csv(weight_tbl, paste0(project_location, '/', site, '_project_output/trimmed_ipcw_table.csv'))
 
-#For This we Want the Weight for 1 Clone for Each Patient - Generally the Clone that Was Included in ICU vs IMC comparison
+#For This we Want the Weight for 1 Clone for Each Patient
+#Only Need to Include Blocks Up Until Triage (when Weight is then Frozen [as are covariates])
 #For the example where both clones are censored or both clones are included we will discard for now
 balance_data <- analytic_df %>%
   mutate(
@@ -1317,8 +1318,8 @@ balance_data <- analytic_df %>%
   ) |>
   filter(
     !is.na(icu_arm),
-    #triage_outcome %in% c('In IMC at 24 Hours', 'In ICU at 24 Hours'),
-   time_block>=2 & time_block<=24
+    triage_outcome %in% c('In ICU at 24 Hours', 'In IMC at 24 Hours'),
+      time_block>=2 & time_block<=24
   ) %>%
   mutate(
     icu_arm = as.integer(icu_arm),
@@ -1333,7 +1334,7 @@ balance_vars <- c(
   "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
   "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
   "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
-  "antihypertensive_drip_baseline", "naloxone_baseline"             
+  "antihypertensive_drip_baseline"          
 )
 
 bal <- bal.tab(

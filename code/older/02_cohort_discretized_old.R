@@ -180,7 +180,8 @@
                   select(hospital_block_id, 
                          block_start=block_start_admit, 
                          block_end=block_end_discharge,
-                         discharge_location) |>
+                         discharge_location,
+                         prior_1year_admissions) |>
                   distinct(),
                 by = "hospital_block_id")
     
