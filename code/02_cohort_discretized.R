@@ -2850,12 +2850,13 @@ time_to_outcomes <- final_cohort |>
     organ_support_day7=if_else(
         (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+ddays(7))) |
       !is.na(death_time) & death_time<=(t_0+ddays(7)) |
-      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+ddays(7)), 1L, 0L),
+      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+ddays(7)) |
+      !is.na(first_vasoactive_time) & first_vasoactive_time<=(t_0+ddays(7)), 1L, 0L),
     organ_support_48hours=if_else(
         (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+dhours(48))) |
       !is.na(death_time) & death_time<=(t_0+dhours(48)) |
-      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+dhours(48)), 1L, 0L),
-      ) |>
+      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+dhours(48)), 1L, 0L)|
+      !is.na(first_vasoactive_time) & first_vasoactive_time<=(t_0+dhours(48)), 1L, 0L) |>
     select(hospital_block_id, intubation_death_day7, organ_support_day7, organ_support_48hours)
 
 resp_vector <- c(NIV_NAMES, 'imv')

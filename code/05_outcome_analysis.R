@@ -93,39 +93,6 @@ cohort_counts <- read_csv(
 ##----Read in Analytic Data and Finalize--------------------------------------------
 analytic_df <- raw_dfs$analytic_df
 
-## ----Fit a pooled logistic regression-----------------------------------------
-#Define Covariates
-#Add a Fleixble term for Time block
-analytic_df <- analytic_df |>
-  mutate(time_block2=time_block^2)
-
-
-covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
-  "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
-  "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
-  "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
-  "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
-  "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
-  "antihypertensive_drip_baseline")
-
-
-outcome_formula <- stats::reformulate(
-  termlabels = covariates,
-  response = "death_or_hospice_by_28d" #This is at the Block Level, those discharged alive and not to hospice before day 28 are assumed alive at day 28 and get 0 (never have event)
-)
-
-message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
-timing <- system.time({
-  outcome_fit <- glm(
-    formula = outcome_formula,
-    data = analytic_df,
-    weights = analytic_df$trimmed_block_ipcw,
-    family = binomial(link = "logit"), 
-    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
-  )
-})
-message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
-
 #Alive discharge count
 analytic_df <- analytic_df %>%
   dplyr::mutate(
@@ -241,17 +208,152 @@ readr::write_csv(
 
 ## ----End adding CONSORT diagram steps-----------------------------------------
 
+#'
+##----Table of Unadjusted Outcomes in the 'As Triaged' Group--------------------
+to_tab <- c(
+    'death_or_hospice_by_28d', 
+    'in_hosp_death', 
+    'hospice_discharge',
+    'intubation_death_day7',
+    'organ_support_day7',
+    'organ_support_48hours',
+    'resp_support_free_days28',
+    'icu_days',
+    'imc_days',
+    'icu_or_imc_days'
+    #'prior_1yr_admissions'
+    )
+
+factors_tab <- c(
+    'death_or_hospice_by_28d', 
+    'in_hosp_death', 
+    'hospice_discharge',
+    'intubation_death_day7',
+    'organ_support_day7',
+    'organ_support_48hours'
+    #'prior_1yr_admissions'
+)
+
+nonnorm_tab <- c(
+   'resp_support_free_days28',
+    'icu_days',
+    'imc_days',
+    'icu_or_imc_days'
+)
+
+tab_dat <- analytic_df |>
+  mutate(
+    death_or_hospice_by_28d=any(death_or_hospice_by_28d==1), .by='hospital_block_id'
+  ) |>
+  filter(dplyr::row_number()==1, .by=hospital_block_id)
+
+table <- CreateTableOne(vars=to_tab, factorVars = factors_tab, data=tab_dat, strata = 'triage_outcome', addOverall=T)
+table_excel <- print(table, printToggle = FALSE, nonormal=nonnorm_tab)
+write.csv(table_excel, file=paste0(project_location, '/', site, '_project_output/table_unadjusted_outcomes.csv'))
+
+table_list <- tab_decomp(table)
+write_csv(table_list$continuous, paste0(project_location, '/', site, '_project_output/', site, '_table_unad_outcomes_cont_by_exposure_triage.csv'))
+write_csv(table_list$categorical, paste0(project_location, '/', site, '_project_output/', site, '_table_unad_outcomes_by_exposure_triage.csv'))
+rm(tab_dat)
+
+##Strategy for Primary Outcome and Other Time-to_event Outcomes
+#Fit a Discrete Hazrard weighted Binary Pooled Logistic Regession
+#For Free Day Outcomes, Use Last Block and Ordinal Logistic Regression
+#Run All Models Once for Point Estimate and Then...
+#Run All Models Within Each Boostrap for Standard Errors
+
+#Define Covariates
+#Add a Fleixble term for Time block
+analytic_df <- analytic_df |>
+  mutate(time_block2=time_block^2) |>
+  #Add Death By Day 28
+  mutate(
+    death_time=if_else(in_hosp_death==1L, final_discharge_dttm, as.POSIXct(NA)),
+    death_28d=if_else(death_or_hospice_by_28d==1L
+       & hospice_discharge==0L, 1L, 0L),
+    time_imv_death = pmin(death_time, first_imv_dttm, na.rm = TRUE),
+    organ_support_death_time =pmin(
+       death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm), 
+       na.rm=T
+  )
+
+#Need a 7 Day and 48 Hour Outcome Data Frame
+horizon_df_7d <- analytic_df |>
+  filter(time_block > 2 & time_block <= (7 * 24)) |>
+  mutate(
+    imv_death_7d = if_else(
+      time_imv_death >= block_start & time_imv_death < block_end,
+      1L,
+      0L,
+      missing = 0L
+    ),
+    organ_support_7d = if_else(
+      organ_support_death_time >= block_start & organ_support_death_time < block_end,
+      1L,
+      0L,
+      missing = 0L
+    )
+  )
+
+horizon_df_28 <- analytic_df |>
+  filter(time_block > 2 & time_block <= (2 * 24)) |>
+  mutate(
+    imv_death_48h = if_else(
+      time_imv_death >= block_start & time_imv_death < block_end,
+      1L,
+      0L,
+      missing = 0L
+    ),
+    organ_support_48h = if_else(
+      organ_support_death_time >= block_start & organ_support_death_time < block_end,
+      1L,
+      0L,
+      missing = 0L
+    )
+  )
+
+table(horizon_df_7d$imv_death_7d, useNA = "ifany")
+#
+
+#Have One Model That is Computed from Block 24 - For Patients HTat Were Triaged and Survived by Block 24
+   #- This will be for free day outcomes
+horizon_df_24d <- analytic_df |>
+  filter(time_block==24)
+
+covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
+  "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
+  "elixhauser_index", "code_status_category_baseline", "avg_temp_baseline", "avg_map_baseline",         
+  "avg_hr_baseline", "avg_rr_baseline", "avg_sodium_baseline", "avg_potassium_baseline", "avg_wbc_baseline", "avg_bicarb_baseline",         
+  "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
+  "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
+  "antihypertensive_drip_baseline")
+
+
+outcome_formula <- stats::reformulate(
+  termlabels = covariates,
+  response = "death_or_hospice_by_28d" #This is at the Block Level, those discharged alive and not to hospice before day 28 are assumed alive at day 28 and get 0 (never have event)
+)
+
+#Run Each Model
+message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
+timing <- system.time({
+  outcome_fit <- glm(
+    formula = outcome_formula,
+    data = analytic_df,
+    weights = analytic_df$trimmed_block_ipcw,
+    family = binomial(link = "logit"), 
+    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
+  )
+})
+message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
+
+
 #Predict the probability of death/hospice for a given clone during a given period
 #Do wee need to do this Using G-Computation (marginalization)?
 # See: Noah Greifer: https://ngreifer.github.io/WeightIt/articles/estimating-effects.html
 # Use avg_comparisons from marginaleffects packagep <- predictions
 # Justification for Using Fixed Weights with SuperLeaner and then bootstrap: PMID28219110
 
-analytic_df$p_hat <- predict(
-  outcome_fit,
-  newdata = analytic_df,
-  type = "response"
-)
 
 #Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
 baseline_df <- analytic_df |>

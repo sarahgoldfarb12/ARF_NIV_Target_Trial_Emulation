@@ -261,15 +261,15 @@ predictor_names <- c(
   "avg_rr",   "avg_rr_lag1",   "avg_rr_lag2",
   
   #Labs 
-  "avg_sodium",   # "avg_sodium_lag1",    "avg_sodium_lag2", #These do not change frequently
-  "avg_potassium", # "avg_potassium_lag1", "avg_potassium_lag2", #These do NOt Change Frequently 
-  "avg_wbc",       # "avg_wbc_lag1",       "avg_wbc_lag2",
-  "avg_bicarb",    # "avg_bicarb_lag1",    "avg_bicarb_lag2",
+  "avg_sodium",    "avg_sodium_lag1",    "avg_sodium_lag2", 
+  "avg_potassium", "avg_potassium_lag1", "avg_potassium_lag2",
+  "avg_wbc",       "avg_wbc_lag1",       "avg_wbc_lag2",
+  "avg_bicarb",    "avg_bicarb_lag1",    "avg_bicarb_lag2",
   "avg_lactate",   "avg_lactate_lag1",   "avg_lactate_lag2",
   "avg_pco2",      "avg_pco2_lag1",      "avg_pco2_lag2",
   "avg_ph",        "avg_ph_lag1",        "avg_ph_lag2",
   "avg_sf_raw",    "avg_sf_raw_lag1",    "avg_sf_raw_lag2",
-  "avg_pf",        # "avg_pf_lag1",        "avg_pf_lag2", #These are Mostly Missing
+  "avg_pf",        "avg_pf_lag1",        "avg_pf_lag2", 
   
   #SOFA
   "sofa_brain",       "sofa_brain_lag1",       "sofa_brain_lag2",
