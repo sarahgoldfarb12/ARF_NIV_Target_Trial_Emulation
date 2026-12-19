@@ -3051,16 +3051,21 @@ assembled_df <- assembled_df %>%
       select(
         patient_id,
         hospital_block_id,
-        final_admission_dttm, 
-        final_discharge_dttm,
-        final_discharge_category,
         hospice_transition,
         hospice_discharge,
         hospice_discharge_dttm_by_28d,
         in_hosp_death, 
         death_or_hospice_by_28d,
         death_or_hospice_dttm_by_28d,
-        discharge_death_hospice_dttm_by_28d
+        discharge_death_hospice_dttm_by_28d,
+        intubation_death_day7,
+        organ_support_day7,
+        organ_support_48hours,
+        resp_support_free_days28,
+        dc_on_resp_support, 
+        icu_days,
+        imc_days,
+        icu_or_imc_days
       ) %>%
       distinct(),
     by = c("patient_id", "hospital_block_id")
@@ -3184,7 +3189,15 @@ assembled_df <- assembled_df %>%
     discharge_death_hospice_dttm_by_28d, #Fixed dttm outcome variable for death, hospice, or lost to follow up (discharged from hospital), NA if no ICU or stepdown placement.
     death_or_hospice_dttm_by_28d, #Fixed dttm outcome variable for death or hospice,, NA if no ICU or stepdown placement.
     in_hosp_death, 
-    hospice_discharge
+    hospice_discharge,
+     intubation_death_day7,
+        organ_support_day7,
+        organ_support_48hours,
+        resp_support_free_days28,
+        dc_on_resp_support, 
+        icu_days,
+        imc_days,
+        icu_or_imc_days
   )
 
 # -----------------  Start adding catch-all imputation rules
