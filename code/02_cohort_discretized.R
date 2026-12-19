@@ -2853,7 +2853,8 @@ time_to_outcomes <- final_cohort |>
         (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+dhours(48))) |
       !is.na(death_time) & death_time<=(t_0+dhours(48)) |
       !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+dhours(48)), 1L, 0L),
-      )
+      ) |>
+    select(hospital_block_id, intubation_death_day7, organ_support_day7, organ_support_48hours)
 
 resp_vector <- c(NIV_NAMES, 'imv')
 resp_support <- clif_respiratory_support |>
@@ -2861,10 +2862,26 @@ resp_support <- clif_respiratory_support |>
       select(hospital_block_id, recorded_dttm, device_category) |>
       collect()
 
+dc_on_resp_support <- clif_respiratory_support |>
+  as.data.table() |>
+  semi_join(final_cohort, by = 'hospital_block_id') |>
+  filter(!is.na(device_category)) |>
+  select(hospital_block_id, recorded_dttm, device_category) |>
+  group_by(hospital_block_id) |>
+  arrange(hospital_block_id, recorded_dttm) |>
+  filter(
+    dplyr::row_number()==dplyr::n()
+  ) |>
+  ungroup() |>
+  mutate(dc_on_resp_support=fifelse(tolower(device_category) %in%
+                                      resp_vector, 1, 0)) |>
+  select(hospital_block_id, dc_on_resp_support)
+
 rsfd <- final_cohort |>
   select(hospital_block_id, t_0, final_discharge_dttm) |>
   left_join( 
     resp_support, by="hospital_block_id") |>
+  left_join(dc_on_resp_support, by='hospital_block_id') |>
   filter(recorded_dttm>=t_0 & recorded_dttm<=t_0+ddays(28)) |>
   mutate(
     day=floor(as.duration(recorded_dttm-t_0)/ddays(1)) + 1,
@@ -2880,19 +2897,19 @@ rsfd <- final_cohort |>
   #Now Define VFDs
   mutate(
     resp_support_free_days28=fcase(
-      death_or_hospice_by_28d==1, -1, #IF Dead by Day 28 than -1
       days_to_dc>=29, 28-days_of_resp_support,
+      days_to_dc<29 & dc_on_resp_support==1, 0, #If discharged on vent assume stayed on vent
+      days_to_dc<29 &  dc_on_resp_support==0, 28-days_of_resp_support, #If dsicharged OFF vent assumed stayed off vent
       default = NA_real_
     )
   ) |>
-  select(hospital_block_id, resp_support_free_days28)
+  select(hospital_block_id, resp_support_free_days28, dc_on_resp_support)
    
 
 ##Process Outcomes
-#a: Ever in ICU for those not initially triaged there
-#b: Days in ICU after Time Zero
-#c: Days in ICU/IMC after Time Zero
-# 1. Expand ICU/stepdown intervals into study days relative to t_0
+#a: Days in ICU after Time Zero
+#b: Days in ICU/IMC after Time Zero
+#. Expand ICU/stepdown intervals into study days relative to t_0
 icu_imc_by_day <- clif_adt |>
   filter(location_category %in% c("icu", "stepdown")) |>
   select(hospital_block_id, in_dttm, out_dttm, location_category) |>
@@ -2942,6 +2959,11 @@ icu_imc_counts <- baseline_chars |>
     across(c(icu_days, imc_days, icu_or_imc_days), \(x) tidyr::replace_na(x, 0L))
   )
 
+#Merge in to Outcomes Table
+outcomes_chars <- outcomes_chars |>
+  left_join(time_to_outcomes, by='hospital_block_id') |>
+  left_join(rsfd, by='hospital_block_id') |>
+  left_join(icu_imc_counts, by='hospital_block_id')
 
 # -----------------  End defining outcomes table
 
