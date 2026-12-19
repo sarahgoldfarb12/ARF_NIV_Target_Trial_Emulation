@@ -62,7 +62,7 @@
     # Device names that are included as NIV
     NIV_NAMES <- global_config$niv_devices 
 
-    #MAXIMUM FOLLOW-UP Time is 28 days
+    #MAXIMUM FOLLOW-UP Time is 28 days (includes day )
     MAX_FU = 24*28 #In hours
     
     rm(config, global_config)
@@ -92,7 +92,8 @@
                          "medication_admin_continuous", # anti_hypertensive_drip, naloxone
                          "labs", # pao2 (for pf), co2, ph, albumin, sodium, potassium, bicarb, wbc, lactate, plt, tbili, cr
                          "patient_assessments", # GCS (for non resp sofa)
-                         "code_status" # code_status
+                         "code_status", # code_status
+                         "crrt_therapy" 
     )
     
     # List all CLIF files in the directory
@@ -177,9 +178,9 @@
     final_cohort <- final_cohort |>
       left_join(hospital_block_key |>
                   select(hospital_block_id, 
-                         block_start=block_start_admit, 
-                         block_end=block_end_discharge,
-                         discharge_location) |>
+                         final_admission_dttm=block_start_admit, 
+                         final_discharge_dttm=block_end_discharge,
+                         final_discharge_category=discharge_location) |>
                   distinct(),
                 by = "hospital_block_id")
     
@@ -201,7 +202,8 @@
                          "medication_admin_continuous", # anti_hypertensive_drip, naloxone
                          "labs", # pao2 (for pf), co2, ph, albumin, sodium, potassium, bicarb, wbc, lactate, plt, tbili, cr
                          "patient_assessments", # GCS (for non resp sofa)
-                         "code_status" # code_status
+                         "code_status", # code_status
+                         "crrt_therapy"
     )
     
     cat("Subsetting CLIF tables...\n")
@@ -269,6 +271,12 @@
       inner_join(hospital_block_key_obj, by = c("hospitalization_id")) |>
       compute()
     cat("---Continuous medications complete!\n")
+
+    cat("---CRRT Therapy starting...\n")
+    clif_crrt_therapy <- clif_crrt_therapy |>
+      inner_join(hospital_block_key_obj, by = c("hospitalization_id")) |>
+      compute()
+    cat("---CRRT complete!\n")
     
   } # -----------------  End subsetting CLIF tables
   
@@ -291,7 +299,10 @@ baseline_chars <- final_cohort |>
     first_imv_dttm,
     first_trach_dttm,
     first_vasoactive_dttm=first_vasoactive_time,
-    first_crrt_dttm
+    first_crrt_dttm,
+    final_admission_dttm,
+    final_discharge_dttm,
+    final_discharge_category
   ) %>% 
   mutate(year = as.integer(year(niv_start))) %>% 
   
@@ -302,12 +313,12 @@ baseline_chars <- final_cohort |>
               distinct(),
             by = "patient_id") %>% 
   left_join(clif_hospitalization %>% 
-              select(hospitalization_id, admission_dttm, age_at_admission) %>% 
+              select(hospitalization_id, age_at_admission) %>% 
               collect() %>% 
               distinct(), 
             by = "hospitalization_id") %>%
   group_by(patient_id) %>%
-  arrange(admission_dttm) %>% 
+  arrange(final_admission_dttm) %>% 
   slice(1) %>% 
   ungroup() %>% 
   mutate(age = as.integer(age_at_admission)) %>% 
@@ -474,7 +485,7 @@ baseline_chars <- baseline_chars |>
 
 ##Create scaffold of 2 hour time blocks; # starting at the 4 hours assessment period when NIV starts through 24 hour after
 vary_chars <- baseline_chars %>% 
-  select(patient_id, hospital_block_id, t_0) %>%
+  select(patient_id, hospital_block_id, final_admission_dttm, final_discharge_dttm, final_discharge_category, t_0) %>%
   crossing(time_block = as.integer(seq(-4,22,by = 2))) %>%
   mutate(block_start = t_0 + hours(time_block),
          block_end = t_0 + hours(time_block + 2)) 
@@ -482,23 +493,23 @@ vary_chars <- baseline_chars %>%
 ##Join with hospitalization id
 vary_chars <- vary_chars %>% 
   left_join(clif_hospitalization %>% 
-              select(patient_id, hospitalization_id, discharge_dttm, discharge_category, admission_dttm) %>% 
+              select(patient_id, hospitalization_id, admission_dttm, discharge_dttm, discharge_category) %>% 
               collect() %>% 
               mutate(#
                 hospitalization_id = as.character(hospitalization_id),
                 #Some patients might not have a discharge time (no record of discharge)
-                discharge_dttm_join = coalesce(discharge_dttm, 
-                                               as.POSIXct("9999-12-31 23:59:59", tz = "UTC"))) %>% 
+                discharge_dttm_join = if_else(is.na(discharge_dttm),
+                                               as.POSIXct("9999-12-31 23:59:59", tz = "UTC"), discharge_dttm)) %>% 
               distinct(), 
             by = join_by(patient_id, 
                          block_start < discharge_dttm_join,
                          block_end > admission_dttm)) %>%
   group_by(patient_id, time_block) %>%
   #If a time block traverses multiple hospitalizations, select the one closest to the end of the time block. 
-  arrange(desc(admission_dttm), .by_group = TRUE) %>% 
+  arrange(desc(final_admission_dttm), .by_group = TRUE) %>% 
   slice(1) %>%
   ungroup() %>% 
-  select(-discharge_dttm_join, -admission_dttm) %>% 
+  select(-discharge_dttm_join, -admission_dttm, -discharge_dttm, -discharge_category) %>% 
   #Some patients leave the ER before t+24, making their hospitalization_id NA for the corresponding time blocks. 
   group_by(patient_id) %>% 
   arrange(time_block, .by_group = TRUE) %>% 
@@ -2551,88 +2562,46 @@ vary_chars <- vary_chars %>%
 # -----------------  Defining outcomes table
 
 outcomes_chars <- baseline_chars %>% 
-  select(patient_id, hospital_block_id, t_0) %>% #t_0 is start of follow-up, as defined in SAP. 
+  select(patient_id, hospital_block_id, final_admission_dttm, final_discharge_dttm, final_discharge_category, t_0) %>% #t_0 is start of follow-up, as defined in SAP. 
   distinct()
 
 ##In-hospital death or hospice discharge by day 28 after start of follow-up
 #Hospice discharge
 hospice_discharge <- outcomes_chars %>% 
-  mutate(end_date = t_0 + days(28)) %>% 
-  left_join(
-    clif_hospitalization %>% 
-      collect() %>% 
-      select(patient_id, discharge_category, discharge_dttm) %>% 
-      mutate(
-        discharge_dttm = if_else(
-          is.na(discharge_dttm),
-          as.POSIXct("9999-12-30", tz = "UTC"),
-          discharge_dttm
-        )
-      ) %>%
-      filter(str_to_lower(trimws(discharge_category)) == "hospice") %>% 
-      distinct(),
-    by = join_by(
-      patient_id, 
-      t_0 <= discharge_dttm,
-      end_date >= discharge_dttm
-    )
-  ) %>% 
-  group_by(patient_id, hospital_block_id) %>%
-  summarise(
-    hospice_transition = as.integer(any(!is.na(discharge_dttm))),
-    hospice_discharge_time_by_28d = if (any(!is.na(discharge_dttm))) {
-      min(discharge_dttm, na.rm = TRUE)
-    } else {
-      as.POSIXct(NA)
-    },
-    .groups = "drop"
-  )
-
+  mutate(
+    end_date = t_0 + days(28),
+    hospice_discharge=if_else(
+      str_to_lower(trimws(final_discharge_category)) == "hospice", 1L, 0L),
+    hospice_transition = if_else(
+      final_discharge_dttm<=end_date & 
+        str_to_lower(trimws(final_discharge_category)) == "hospice", 
+        1L, 0L),
+    hospice_discharge_time_by_28d = if_else(
+      final_discharge_dttm<=end_date & 
+        str_to_lower(trimws(final_discharge_category)) == "hospice", 
+        final_discharge_dttm,  as.POSIXct(NA))
+    ) |>
+  select(patient_id, hospital_block_id, hospice_discharge, hospice_transition, hospice_discharge_time_by_28d)
+  
 #Mortality
 mortality <- outcomes_chars %>% 
-  mutate(end_date = t_0 + days(28)) %>% 
-  left_join(
-    clif_hospitalization %>% 
-      collect() %>% 
-      select(patient_id, discharge_dttm, discharge_category) %>% 
-      mutate(
-        discharge_dttm = if_else(
-          is.na(discharge_dttm),
-          as.POSIXct("9999-12-30", tz = "UTC"),
-          discharge_dttm
-        )
-      ) %>%
-      filter(str_to_lower(trimws(discharge_category)) == "expired") %>% 
-      distinct(),
-    by = join_by(
-      patient_id,
-      t_0 <= discharge_dttm,
-      end_date >= discharge_dttm
-    )
-  ) %>%
   mutate(
-    death_time = if_else(
-      !is.na(discharge_dttm),
-      discharge_dttm,
-      as.POSIXct(NA)
-    ),
-    death_by_28d = as.integer(!is.na(death_time))
-  ) %>%
-  group_by(patient_id, hospital_block_id) %>%
-  summarise(
-    death_by_28d = as.integer(any(death_by_28d == 1)),
-    death_time = if (any(!is.na(death_time))) {
-      min(death_time, na.rm = TRUE)
-    } else {
-      as.POSIXct(NA)
-    },
-    .groups = "drop"
-  )
-
+    end_date = t_0 + days(28),
+    in_hosp_death=if_else(
+      str_to_lower(trimws(final_discharge_category)) == "expired", 1L, 0L),
+    death_time= if_else(
+      str_to_lower(trimws(final_discharge_category)) == "expired", 
+         final_discharge_dttm, as.POSIXct(NA)),
+    death_by_28d=if_else(
+      in_hosp_death==1L & final_discharge_dttm<=end_date, 1L, 0L
+    )) |>
+  select(patient_id, hospital_block_id, in_hosp_death, death_time, death_by_28d)
 
 #Alive discharge
 discharge_censor <- outcomes_chars %>% 
-  mutate(end_date = t_0 + days(28)) %>% 
+  mutate(
+    end_date = t_0 + days(28),
+  ) %>% 
   left_join(clif_hospitalization %>% 
               collect() %>% 
               select(patient_id, hospital_block_id, hospitalization_id,
@@ -2703,13 +2672,17 @@ discharge_censor <- outcomes_chars %>%
 
 #Combine in-hospital mortality and hospice, and then join back
 mortality_hospice <- mortality %>%
-  select(patient_id, hospital_block_id, death_by_28d, death_dttm_by_28d = death_time) %>%
+  select(patient_id, hospital_block_id, death_by_28d, death_time, in_hosp_death) %>%
+  mutate(
+    death_dttm_by_28d=if_else(death_by_28d==1L, death_time, as.POSIXct(NA))
+  ) |>
   left_join(
     hospice_discharge %>%
       select(
         patient_id,
         hospital_block_id,
         hospice_transition,
+        hospice_discharge,
         hospice_discharge_dttm_by_28d = hospice_discharge_time_by_28d
       ),
     by = c("patient_id", "hospital_block_id")
@@ -2858,6 +2831,118 @@ outcomes_chars <- outcomes_chars %>%
   select(-treatment, -end_date, -time_to_assignment)
 
 
+##Secondary Outcomes
+#1: Escalation of respiratory care or death (defined as a composite of intubation or death) within 7-days of randomization
+#2: Escalation to life support (IMV, CRRT, Vasopressors) or death by 7 days
+#3: Escalation to life support (IMV, CRRT, Vasopressors) or death by 48 hours
+#4: Respiratory-support Free Days by Day 28 (penalized for death placed at -1)
+
+time_to_outcomes <- final_cohort |>
+   select(hospital_block_id, first_imv_dttm, first_vasoactive_time, first_crrt_dttm) |>
+   left_join(outcomes_chars %>% 
+       select(hospital_block_id, t_0, death_time, hospice_discharge_dttm_by_28d), by='hospital_block_id') |>
+   mutate(
+    intubation_death_day7=if_else(
+      (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+ddays(7))) |
+      !is.na(death_time) & death_time<=(t_0+ddays(7)), 1L, 0L),
+    organ_support_day7=if_else(
+        (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+ddays(7))) |
+      !is.na(death_time) & death_time<=(t_0+ddays(7)) |
+      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+ddays(7)), 1L, 0L),
+    organ_support_48hours=if_else(
+        (!is.na(first_imv_dttm) & first_imv_dttm>t_0 & first_imv_dttm<=(t_0+dhours(48))) |
+      !is.na(death_time) & death_time<=(t_0+dhours(48)) |
+      !is.na(first_crrt_dttm) & first_crrt_dttm<=(t_0+dhours(48)), 1L, 0L),
+      )
+
+resp_vector <- c(NIV_NAMES, 'imv')
+resp_support <- clif_respiratory_support |>
+  filter(tolower(device_category) %in% resp_vector) |>
+      select(hospital_block_id, recorded_dttm, device_category) |>
+      collect()
+
+rsfd <- final_cohort |>
+  select(hospital_block_id, t_0, final_discharge_dttm) |>
+  left_join( 
+    resp_support, by="hospital_block_id") |>
+  filter(recorded_dttm>=t_0 & recorded_dttm<=t_0+ddays(28)) |>
+  mutate(
+    day=floor(as.duration(recorded_dttm-t_0)/ddays(1)) + 1,
+    days_to_dc=as.numeric(difftime(final_discharge_dttm, t_0, units='days'))) |>
+  group_by(hospital_block_id) |>
+  filter(dplyr::row_number()==1) |> 
+  mutate(
+    days_of_resp_support=dplyr::n(),
+  ) |>
+  ungroup() |>
+  left_join(outcomes_chars %>% select(hospital_block_id, death_or_hospice_by_28d )) |>
+  #Now Have a Dataset with Number of Days Through Day 28 with IMV Recorded
+  #Now Define VFDs
+  mutate(
+    resp_support_free_days28=fcase(
+      death_or_hospice_by_28d==1, -1, #IF Dead by Day 28 than -1
+      days_to_dc>=29, 28-days_of_resp_support,
+      default = NA_real_
+    )
+  ) |>
+  select(hospital_block_id, resp_support_free_days28)
+   
+
+##Process Outcomes
+#a: Ever in ICU for those not initially triaged there
+#b: Days in ICU after Time Zero
+#c: Days in ICU/IMC after Time Zero
+# 1. Expand ICU/stepdown intervals into study days relative to t_0
+icu_imc_by_day <- clif_adt |>
+  filter(location_category %in% c("icu", "stepdown")) |>
+  select(hospital_block_id, in_dttm, out_dttm, location_category) |>
+  collect() |>
+  inner_join(
+    baseline_chars |>
+      select(hospital_block_id, t_0, final_discharge_dttm),
+    by = "hospital_block_id"
+  ) |>
+  mutate(
+    # Replace missing out_dttm with final_discharge_dttm (or a cap like t_0 + days(28))
+    end_dttm = coalesce(out_dttm, final_discharge_dttm),
+    # Clip interval to start at t_0 (ignores pre-t_0 time in the same bed)
+    start_clip = pmax(in_dttm, t_0),
+    end_clip   = end_dttm
+  ) |>
+  filter(!is.na(end_clip), end_clip >= start_clip) |>
+  mutate(
+    start_day = floor(as.numeric(difftime(start_clip, t_0, units = "days"))) + 1L,
+    end_day   = floor(as.numeric(difftime(end_clip,   t_0, units = "days"))) + 1L
+  ) |>
+  # Expand each row to one row per study day spanned
+  mutate(day = purrr::map2(start_day, end_day, seq.int)) |>
+  tidyr::unnest(day) |>
+  group_by(hospital_block_id, day) |>
+  summarise(
+    icu_day = as.integer(any(location_category == "icu")),
+    imc_day = as.integer(any(location_category == "stepdown")),
+    .groups = "drop"
+  )
+
+# 2. Sum days per hospital_block_id and join back so 0-day patients are kept
+icu_imc_counts <- baseline_chars |>
+  select(hospital_block_id) |>
+  left_join(
+    icu_imc_by_day |>
+      group_by(hospital_block_id) |>
+      summarise(
+        icu_days        = sum(icu_day),
+        imc_days        = sum(imc_day),
+        icu_or_imc_days = n(), # distinct days in either (avoids double-counting transfer days)
+        .groups = "drop"
+      ),
+    by = "hospital_block_id"
+  ) |>
+  mutate(
+    across(c(icu_days, imc_days, icu_or_imc_days), \(x) tidyr::replace_na(x, 0L))
+  )
+
+
 # -----------------  End defining outcomes table
 
 
@@ -2944,6 +3029,14 @@ assembled_df <- assembled_df %>%
       select(
         patient_id,
         hospital_block_id,
+        final_admission_dttm, 
+        final_discharge_dttm,
+        final_discharge_category,
+        hospice_transition,
+        hospice_discharge,
+        hospice_discharge_dttm_by_28d,
+        in_hosp_death, 
+        death_or_hospice_by_28d,
         death_or_hospice_dttm_by_28d,
         discharge_death_hospice_dttm_by_28d
       ) %>%
@@ -3034,9 +3127,9 @@ assembled_df <- assembled_df %>%
     
     #Baseline variables
     year,
-    admission_dttm,
-    discharge_dttm,
-    discharge_category,
+    final_admission_dttm,
+    final_discharge_dttm,
+    final_discharge_category,
     age,
     weight_kg, 
     height_cm,
@@ -3067,7 +3160,9 @@ assembled_df <- assembled_df %>%
     death_or_hospice_by_28d, #Time-varying outcome variable: among those with eventual ICU or Stepdown placement, 0 = event not yet observed during person-time-period, 1 = event observed. NA if no ICU or stepdown placement.
     #Patient stop contributing to the risk set once this variable becomes 1 for those who experienced event.
     discharge_death_hospice_dttm_by_28d, #Fixed dttm outcome variable for death, hospice, or lost to follow up (discharged from hospital), NA if no ICU or stepdown placement.
-    death_or_hospice_dttm_by_28d #Fixed dttm outcome variable for death or hospice,, NA if no ICU or stepdown placement.
+    death_or_hospice_dttm_by_28d, #Fixed dttm outcome variable for death or hospice,, NA if no ICU or stepdown placement.
+    in_hosp_death, 
+    hospice_discharge
   )
 
 # -----------------  Start adding catch-all imputation rules
