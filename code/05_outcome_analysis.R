@@ -273,7 +273,7 @@ analytic_df <- analytic_df |>
        & hospice_discharge==0L, 1L, 0L),
     time_imv_death = pmin(death_time, first_imv_dttm, na.rm = TRUE),
     organ_support_death_time =pmin(
-       death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm), 
+       death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm, na.rm=T), 
        na.rm=T
   )
 
@@ -295,7 +295,7 @@ horizon_df_7d <- analytic_df |>
     )
   )
 
-horizon_df_28 <- analytic_df |>
+horizon_df_48h <- analytic_df |>
   filter(time_block > 2 & time_block <= (2 * 24)) |>
   mutate(
     imv_death_48h = if_else(
@@ -312,13 +312,17 @@ horizon_df_28 <- analytic_df |>
     )
   )
 
-table(horizon_df_7d$imv_death_7d, useNA = "ifany")
-#
-
-#Have One Model That is Computed from Block 24 - For Patients HTat Were Triaged and Survived by Block 24
-   #- This will be for free day outcomes
-horizon_df_24d <- analytic_df |>
-  filter(time_block==24)
+#Have One Model That is Computed with Final Study Population (After Censoring and the Final Weights)
+   #- This will be for free day outcomes and Prior Year Admissions NCO analysises
+weighted_baseline_df <- analytic_df |> 
+  mutate(
+   final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm')) |>
+  filter(
+    (icu_arm==0 & triage_outcome %in% c('In IMC at 24 Hours', 'ICU indication in ED') |
+    icu_arm==1 & triage_outcome %in% c('In ICU at 24 Hours', 'ICU indication in ED')),
+    time_block==2
+  )
+  
 
 covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
   "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
@@ -357,9 +361,10 @@ message(sprintf("Outcome model training finished in %.2f minutes.", timing[["ela
 
 #Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
 baseline_df <- analytic_df |>
-  select(all_of(c(covariates, 'hospital_block_id', 'trimmed_block_ipcw'))) |>
   filter(time_block == min(time_block)) |>
-  distinct(hospital_block_id, .keep_all = TRUE) 
+  distinct(hospital_block_id, .keep_all = TRUE) |>
+  select(all_of(c(covariates, 'hospital_block_id', 'trimmed_block_ipcw'))) 
+
 
 gcomp_grid <- datagrid(
   newdata = baseline_df,

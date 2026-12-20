@@ -137,14 +137,19 @@ for (filename in filenames) {
 #' #Analytic Plan
 #' - Primary Approach: Clone Censor Weighting Using Super Learner to Calculate Censoring Weights Based on Pre Triage Trajectory
 ## ----Format Assembled DF for Clone Censor Weighting---------------------------
-final_cohort <- as.data.table(raw_dfs$no_pandemic_one_encounter_per_patient)
+final_cohort <- as.data.table(raw_dfs$no_pandemic_one_encounter_per_patient) 
+prior_admits <- as.data.table(raw_dfs$hospital_block_key) |>
+   filter(dplyr::row_number()==1, .by=hospital_block_id) |>
+   select(hospital_block_id, prior_1yr_admissions)
 
-censor_df <- as.data.table(raw_dfs$assembled_df) %>%
+censor_df <- as.data.table(raw_dfs$assembled_df) %>% 
   #Bring in Needed Data from Final Cohort 
   left_join(
     final_cohort %>% select(-c(patient_id, first_trach_dttm, t_0, first_imv_dttm, first_vasoactive_time, first_vasoactive_name, first_vasoactive_dose,
                                first_vasoactive_unit, first_crrt_mode, first_crrt_dttm))
   ) |>
+  left_join(
+    prior_admits, by="hospital_block_id") |>
   mutate(
     out_of_ed = fifelse(unit_location != 'ed' & !is.na(unit_location), 1, 0L),
     is_first_non_ed = as.integer(dplyr::row_number() == which(out_of_ed == 1)[1]),
@@ -1318,7 +1323,6 @@ balance_data <- analytic_df %>%
   ) |>
   filter(
     !is.na(icu_arm),
-    triage_outcome %in% c('In ICU at 24 Hours', 'In IMC at 24 Hours'),
       time_block>=2 & time_block<=24
   ) %>%
   mutate(
@@ -1419,22 +1423,33 @@ ggsave(
   height = 14
 )
 
-
 #- Balance Data Focused on Those Who Adhered (Per Protocol)
 balance_data <- analytic_df %>%
-  mutate(
-    final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm'
-    )
-  ) |>
   filter(
     !is.na(icu_arm),
-        triage_outcome %in% c('In IMC at 24 Hours', 'In ICU at 24 Hours', 'ICU indication in ED'),
-   time_block==48
+    !is.na(triage_block),
+    triage_outcome %in% c("In IMC at 24 Hours", "In ICU at 24 Hours", "ICU indication in ED")
+  ) %>%
+  arrange(hospital_block_id, icu_arm, time_block) %>%
+  mutate(
+    .row_in_enc = dplyr::row_number(),
+    .triage_pos = {
+      matches <- which(time_block <= triage_block)
+      if (length(matches) == 0L) NA_integer_ else max(matches)
+    },
+    .keep_row = !is.na(.triage_pos) & .row_in_enc <= (.triage_pos + 1L),
+    .by = hospital_block_id
+  ) %>%
+  filter(.keep_row, time_block >= 2) %>%
+  mutate(
+    final_ipcw_weight = trimmed_block_ipcw[n()],
+    .by = c(hospital_block_id, icu_arm)
   ) %>%
   mutate(
     icu_arm = as.integer(icu_arm),
     unit_location = factor(unit_location)
-  )
+  ) %>%
+  select(-c(.row_in_enc, .triage_pos, .keep_row))
 
 bal <- bal.tab(
   reformulate(balance_vars, response = "icu_arm"),
