@@ -14,9 +14,7 @@ audit_glm_complete_case <- function(fit, raw_df, patient_col = "hospital_block_i
     dropped_rows = nrow(raw_df) - nrow(mf),
     raw_patients = dplyr::n_distinct(raw_df[[patient_col]]),
     kept_patients = dplyr::n_distinct(raw_df[[patient_col]][kept_idx]),
-    dropped_patients = raw_patients - kept_patients,
-    raw_clusters = dplyr::n_distinct(raw_df[[cluster_col]]),
-    kept_clusters = dplyr::n_distinct(raw_df[[cluster_col]][kept_idx])
+    dropped_patients = raw_patients - kept_patients
   )
 }
 
