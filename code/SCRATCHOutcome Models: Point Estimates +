@@ -1,0 +1,392 @@
+## ----Outcome Models: Point Estimates + Cluster Bootstrap SEs------------------
+library(MASS)      # polr() for ordinal free-day models
+library(future)    # optional parallelization
+library(future.apply)
+
+# 1. Helper: build analysis slices & event indicators -------------------------
+prepare_outcome_slices <- function(df, max_fu = MAX_FU) {
+  df <- df |>
+    dplyr::mutate(
+      time_block2 = time_block^2,
+      icu_arm_f = factor(icu_arm, levels = c(0L, 1L), labels = c("IMC", "ICU")),
+      death_time = dplyr::if_else(
+        in_hosp_death == 1L,
+        final_discharge_dttm,
+        as.POSIXct(NA, tz = tz(final_discharge_dttm))
+      ),
+      death_28d = dplyr::if_else(
+        death_or_hospice_by_28d == 1L & hospice_discharge == 0L,
+        1L, 0L
+      ),
+      time_imv_death = pmin(death_time, first_imv_dttm, na.rm = TRUE),
+      organ_support_death_time = pmin(
+        death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm,
+        na.rm = TRUE
+      )
+    )
+
+  # Discrete-hazard 28-day mortality / hospice (pooled logistic)
+  df_28d <- df |>
+    dplyr::filter(time_block > 2, time_block <= max_fu) 
+
+  # Discrete-hazard 7-day IMV/death & organ support/death
+  df_7d <- df |>
+    dplyr::filter(time_block > 2, time_block <= 7 * 24) |>
+    dplyr::mutate(
+      imv_death_7d = dplyr::if_else(
+        time_imv_death >= block_start & time_imv_death < block_end,
+        1L, 0L, missing = 0L
+      ),
+      organ_support_7d = dplyr::if_else(
+        organ_support_death_time >= block_start & organ_support_death_time < block_end,
+        1L, 0L, missing = 0L
+      )
+    )
+
+  # Discrete-hazard 48-hour IMV/death & organ support/death
+  df_48h <- df |>
+    dplyr::filter(time_block > 2, time_block <= 2 * 24) |>
+    dplyr::mutate(
+      imv_death_48h = dplyr::if_else(
+        time_imv_death >= block_start & time_imv_death < block_end,
+        1L, 0L, missing = 0L
+      ),
+      organ_support_48h = dplyr::if_else(
+        organ_support_death_time >= block_start & organ_support_death_time < block_end,
+        1L, 0L, missing = 0L
+      )
+    )
+
+  # Final-population baseline slice (for ordinal free days / NCO)
+  df_base <- df |>
+    dplyr::mutate(
+      final_ipcw_weight = trimmed_block_ipcw[dplyr::n()],
+      .by = c(hospital_block_id, icu_arm)
+    ) |>
+    dplyr::filter(
+      time_block == 2,
+      (icu_arm == 0 & triage_outcome %in% c("In IMC at 24 Hours", "ICU indication in ED")) |
+        (icu_arm == 1 & triage_outcome %in% c("In ICU at 24 Hours", "ICU indication in ED"))
+    ) |>
+    dplyr::mutate(
+      resp_support_free_days28_ord = ordered(resp_support_free_days28)
+    )
+
+  list(df_28d = df_28d, df_7d = df_7d, df_48h = df_48h, df_base = df_base)
+}
+
+# 2. Helper: marginal risk difference / risk ratio for pooled logistic -------
+fit_pooled_logistic_contrast <- function(data, outcome, covars, weight_col = "trimmed_block_ipcw") {
+  rhs <- paste(covars, collapse = " + ")
+  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs))
+
+  fit <- stats::glm(
+    formula = fml,
+    data = data,
+    family = stats::binomial(link = "logit"),
+    weights = data[[weight_col]]
+  )
+
+  # Standardized marginal contrasts (ICU=1 vs IMC=0)
+  nd1 <- data |> dplyr::mutate(icu_arm = 1L)
+  nd0 <- data |> dplyr::mutate(icu_arm = 0L)
+
+  p1 <- stats::predict(fit, newdata = nd1, type = "response")
+  p0 <- stats::predict(fit, newdata = nd0, type = "response")
+
+  # Accumulate discrete-time survival to horizon if needed; here mean hazard contrast
+  # plus end-of-horizon cumulative risk via marginaleffects when available
+  rd <- mean(p1, na.rm = TRUE) - mean(p0, na.rm = TRUE)
+  rr <- mean(p1, na.rm = TRUE) / mean(p0, na.rm = TRUE)
+
+  tibble::tibble(
+    outcome = outcome,
+    log_or_icu = unname(stats::coef(fit)["icu_arm"]),
+    mean_hazard_rd = rd,
+    mean_hazard_rr = rr
+  )
+}
+
+
+
+# One curve draw (used for point estimate and each cluster-bootstrap replicate)
+compute_surv_curves <- function(fit_df, covars, time_grid, weight_col = "trimmed_block_ipcw") {
+  base_df <- make_baseline_df(fit_df, covars) |>
+    dplyr::select(-dplyr::any_of(c("icu_arm", "time_block", "time_block2")))
+
+  fml <- stats::as.formula(paste0("event_28d ~ ", paste(covars, collapse = " + ")))
+  fit <- stats::glm(
+    formula = fml,
+    data = fit_df,
+    family = stats::binomial(link = "logit"),
+    weights = fit_df[[weight_col]]
+  )
+
+  # Build counterfactual grid across time_grid x both arms
+  grid <- tidyr::crossing(base_df, time_block = time_grid) |>
+    dplyr::mutate(time_block2 = time_block^2)
+
+  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
+  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
+
+  grid |>
+    dplyr::mutate(h0 = h0, h1 = h1) |>
+    dplyr::arrange(hospital_block_id, time_block) |>
+    dplyr::mutate(
+      s0_i = cumprod(1 - h0),
+      s1_i = cumprod(1 - h1),
+      .by = hospital_block_id
+    ) |>
+    dplyr::summarise(
+      surv_imc = mean(s0_i, na.rm = TRUE),
+      surv_icu = mean(s1_i, na.rm = TRUE),
+      rd_risk = (1 - surv_icu) - (1 - surv_imc),
+      .by = time_block
+    )
+}
+
+fit_discrete_hazard_gcomp <- function(
+    fit_df,
+    outcome,
+    covars,
+    time_grid,
+    weight_col = "trimmed_block_ipcw",
+    include_hazard_contrast = TRUE
+) {
+  rhs <- paste(unique(covars), collapse = " + ")
+  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs))
+
+  fit <- stats::glm(
+    formula = fml,
+    data = fit_df,
+    family = stats::binomial(link = "logit"),
+    weights = fit_df[[weight_col]]
+  )
+
+  # 1. Optional risk-set hazard contrast (diagnostic / comparison only)
+  hazard_summary <- if (include_hazard_contrast) {
+    p1 <- stats::predict(fit, newdata = dplyr::mutate(fit_df, icu_arm = 1L), type = "response")
+    p0 <- stats::predict(fit, newdata = dplyr::mutate(fit_df, icu_arm = 0L), type = "response")
+    m1 <- mean(p1, na.rm = TRUE)
+    m0 <- mean(p0, na.rm = TRUE)
+
+    tibble::tibble(
+      outcome = outcome,
+      log_or_icu = unname(stats::coef(fit)["icu_arm"]),
+      mean_hazard_imc = m0,
+      mean_hazard_icu = m1,
+      mean_hazard_rd = m1 - m0,
+      mean_hazard_rr = m1 / m0
+    )
+  } else {
+    NULL
+  }
+
+  # 2. Standardized g-computation survival & cumulative risk curves
+  base_df <- make_baseline_df(fit_df, covars) |>
+    dplyr::select(-dplyr::any_of(c("icu_arm", "time_block", "time_block2", weight_col)))
+
+  grid <- tidyr::crossing(base_df, time_block = sort(unique(time_grid))) |>
+    dplyr::mutate(time_block2 = time_block^2)
+
+  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
+  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
+
+  curves <- grid |>
+    dplyr::mutate(
+      outcome = outcome,
+      h0 = h0,
+      h1 = h1
+    ) |>
+    dplyr::arrange(hospital_block_id, time_block) |>
+    dplyr::mutate(
+      s0_i = cumprod(1 - h0),
+      s1_i = cumprod(1 - h1),
+      .by = hospital_block_id
+    ) |>
+    dplyr::summarise(
+      outcome = dplyr::first(outcome),
+      surv_imc = mean(s0_i, na.rm = TRUE),
+      surv_icu = mean(s1_i, na.rm = TRUE),
+      risk_imc = 1 - surv_imc,
+      risk_icu = 1 - surv_icu,
+      rd_risk = risk_icu - risk_imc,
+      rr_risk = risk_icu / risk_imc,
+      .by = c(outcome, time_block)
+    )
+
+  horizon_t <- max(curves$time_block)
+  horizon_row <- curves |> dplyr::filter(time_block == horizon_t)
+
+  horizon_summary <- tibble::tibble(
+    outcome = outcome,
+    horizon_time_block = horizon_t,
+    surv_imc = horizon_row$surv_imc,
+    surv_icu = horizon_row$surv_icu,
+    risk_imc = horizon_row$risk_imc,
+    risk_icu = horizon_row$risk_icu,
+    rd_risk = horizon_row$rd_risk,
+    rr_risk = horizon_row$rr_risk
+  )
+
+  list(
+    hazard_summary = hazard_summary,
+    horizon_summary = horizon_summary,
+    curves = curves
+  )
+}
+# 3. Helper: cumulative 28-day standardized risk (product-limit over blocks) ---
+fit_cumulative_risk_contrast <- function(data, outcome, covars, weight_col = "trimmed_block_ipcw") {
+  rhs <- paste(covars, collapse = " + ")
+  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs))
+
+  fit <- stats::glm(
+    formula = fml,
+    data = data,
+    family = stats::binomial(link = "logit"),
+    weights = data[[weight_col]]
+  )
+
+  nd1 <- data |> dplyr::mutate(icu_arm = 1L)
+  nd0 <- data |> dplyr::mutate(icu_arm = 0L)
+
+  h1 <- data |>
+    dplyr::mutate(h = stats::predict(fit, newdata = nd1, type = "response")) |>
+    dplyr::summarise(h_bar = mean(h, na.rm = TRUE), .by = time_block)
+
+  h0 <- data |>
+    dplyr::mutate(h = stats::predict(fit, newdata = nd0, type = "response")) |>
+    dplyr::summarise(h_bar = mean(h, na.rm = TRUE), .by = time_block)
+
+  cum_risk_1 <- 1 - prod(1 - h1$h_bar)
+  cum_risk_0 <- 1 - prod(1 - h0$h_bar)
+
+  tibble::tibble(
+    outcome = outcome,
+    cum_risk_icu = cum_risk_1,
+    cum_risk_imc = cum_risk_0,
+    cum_rd = cum_risk_1 - cum_risk_0,
+    cum_rr = cum_risk_1 / cum_risk_0
+  )
+}
+
+# 4. Helper: ordinal logistic regression for free days -------------------------
+fit_ordinal_contrast <- function(data, outcome_ord, covars_no_time, weight_col = "final_ipcw_weight") {
+  rhs <- paste(covars_no_time, collapse = " + ")
+  fml <- stats::as.formula(paste0(outcome_ord, " ~ ", rhs))
+
+  fit <- MASS::polr(
+    formula = fml,
+    data = data,
+    weights = data[[weight_col]],
+    Hess = FALSE
+  )
+
+  nd1 <- data |> dplyr::mutate(icu_arm = 1L)
+  nd0 <- data |> dplyr::mutate(icu_arm = 0L)
+
+  p1 <- stats::predict(fit, newdata = nd1, type = "probs")
+  p0 <- stats::predict(fit, newdata = nd0, type = "probs")
+
+  # Expected free days under each arm
+  vals <- as.numeric(colnames(p1))
+  e1 <- mean(as.vector(p1 %*% vals), na.rm = TRUE)
+  e0 <- mean(as.vector(p0 %*% vals), na.rm = TRUE)
+
+  tibble::tibble(
+    outcome = outcome_ord,
+    log_or_icu = unname(stats::coef(fit)["icu_arm"]),
+    expected_days_icu = e1,
+    expected_days_imc = e0,
+    diff_expected_days = e1 - e0
+  )
+}
+
+# 5. Master estimator (used identically for point estimate & each bootstrap) ---
+covars_hazard <- setdiff(covariates, c("time_block", "time_block2"))
+covars_pooled <- covariates
+
+run_all_outcome_models <- function(df, max_fu = MAX_FU) {
+  slices <- prepare_outcome_slices(df, max_fu = max_fu)
+
+  res_28d <- fit_cumulative_risk_contrast(slices$df_28d, "event_28d", covars_pooled)
+  res_7d_imv <- fit_pooled_logistic_contrast(slices$df_7d, "imv_death_7d", covars_pooled)
+  res_7d_org <- fit_pooled_logistic_contrast(slices$df_7d, "organ_support_7d", covars_pooled)
+  res_48h_imv <- fit_pooled_logistic_contrast(slices$df_48h, "imv_death_48h", covars_pooled)
+  res_48h_org <- fit_pooled_logistic_contrast(slices$df_48h, "organ_support_48h", covars_pooled)
+
+  res_free_days <- tryCatch(
+    fit_ordinal_contrast(slices$df_base, "resp_support_free_days28_ord", covars_hazard),
+    error = function(e) tibble::tibble(outcome = "resp_support_free_days28_ord", log_or_icu = NA_real_)
+  )
+
+  dplyr::bind_rows(
+    res_28d |> dplyr::mutate(model_type = "cumulative_hazard_28d"),
+    res_7d_imv |> dplyr::mutate(model_type = "pooled_logistic_7d"),
+    res_7d_org |> dplyr::mutate(model_type = "pooled_logistic_7d"),
+    res_48h_imv |> dplyr::mutate(model_type = "pooled_logistic_48h"),
+    res_48h_org |> dplyr::mutate(model_type = "pooled_logistic_48h"),
+    res_free_days |> dplyr::mutate(model_type = "ordinal_free_days")
+  )
+}
+
+# 6. Point estimates ----------------------------------------------------------
+point_est <- run_all_outcome_models(analytic_df)
+
+# 7. Cluster bootstrap (resample hospital_block_id with replacement) ----------
+set.seed(20261220)
+n_boot <- 200L # bump to 500-1000 for final publication runs
+
+cluster_ids <- unique(analytic_df$hospital_block_id)
+n_clusters <- length(cluster_ids)
+
+# Pre-split by cluster for fast resampling
+by_cluster <- split(analytic_df, analytic_df$hospital_block_id)
+
+boot_draws <- lapply(seq_len(n_boot), function(b) {
+  sampled_ids <- sample(cluster_ids, size = n_clusters, replace = TRUE)
+  boot_df <- data.table::rbindlist(by_cluster[sampled_ids], idcol = "boot_cluster_draw")
+  out <- tryCatch(
+    run_all_outcome_models(boot_df),
+    error = function(e) NULL
+  )
+  if (!is.null(out)) out$boot_id <- b
+  out
+})
+
+boot_df_all <- dplyr::bind_rows(boot_draws)
+
+# 8. Summarize point estimates + percentile/normal bootstrap SEs & 95% CIs ----
+boot_summary <- boot_df_all |>
+  tidyr::pivot_longer(
+    cols = -c(outcome, model_type, boot_id),
+    names_to = "metric",
+    values_to = "boot_val"
+  ) |>
+  dplyr::filter(!is.na(boot_val)) |>
+  dplyr::summarise(
+    boot_mean = mean(boot_val),
+    boot_se = stats::sd(boot_val),
+    ci_low_pct = stats::quantile(boot_val, 0.025, names = FALSE),
+    ci_high_pct = stats::quantile(boot_val, 0.975, names = FALSE),
+    .by = c(outcome, model_type, metric)
+  )
+
+point_long <- point_est |>
+  tidyr::pivot_longer(
+    cols = -c(outcome, model_type),
+    names_to = "metric",
+    values_to = "point_est"
+  )
+
+results_table <- point_long |>
+  dplyr::left_join(boot_summary, by = c("outcome", "model_type", "metric")) |>
+  dplyr::mutate(
+    ci_low_norm = point_est - 1.96 * boot_se,
+    ci_high_norm = point_est + 1.96 * boot_se
+  )
+
+readr::write_csv(
+  results_table,
+  file.path(project_location, paste0(site, "_project_output"), "outcome_models_bootstrapped.csv")
+)

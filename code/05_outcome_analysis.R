@@ -81,6 +81,7 @@ for (filename in filenames) {
   name_key <- tools::file_path_sans_ext(filename)
   
   raw_dfs[[name_key]] <- data
+  rm(data)
 }
 
 # Add cohort count 
@@ -91,7 +92,8 @@ cohort_counts <- read_csv(
 
 #'
 ##----Read in Analytic Data and Finalize--------------------------------------------
-analytic_df <- raw_dfs$analytic_df
+analytic_df <- raw_dfs$analytic_df |>
+   mutate(any_1yr_admit=if_else(prior_1yr_admissions>0, 1L, 0L, 0L))
 
 #Alive discharge count
 analytic_df <- analytic_df %>%
@@ -220,8 +222,9 @@ to_tab <- c(
     'resp_support_free_days28',
     'icu_days',
     'imc_days',
-    'icu_or_imc_days'
-    #'prior_1yr_admissions'
+    'icu_or_imc_days',
+    'any_1yr_admit',
+    'prior_1yr_admissions'
     )
 
 factors_tab <- c(
@@ -230,8 +233,9 @@ factors_tab <- c(
     'hospice_discharge',
     'intubation_death_day7',
     'organ_support_day7',
-    'organ_support_48hours'
-    #'prior_1yr_admissions'
+    'organ_support_48hours',
+    'prior_1yr_admissions', 
+    'any_1yr_admit'
 )
 
 nonnorm_tab <- c(
@@ -256,73 +260,20 @@ write_csv(table_list$continuous, paste0(project_location, '/', site, '_project_o
 write_csv(table_list$categorical, paste0(project_location, '/', site, '_project_output/', site, '_table_unad_outcomes_by_exposure_triage.csv'))
 rm(tab_dat)
 
-##Strategy for Primary Outcome and Other Time-to_event Outcomes
-#Fit a Discrete Hazrard weighted Binary Pooled Logistic Regession
-#For Free Day Outcomes, Use Last Block and Ordinal Logistic Regression
-#Run All Models Once for Point Estimate and Then...
-#Run All Models Within Each Boostrap for Standard Errors
-
-#Define Covariates
-#Add a Fleixble term for Time block
-analytic_df <- analytic_df |>
-  mutate(time_block2=time_block^2) |>
-  #Add Death By Day 28
-  mutate(
-    death_time=if_else(in_hosp_death==1L, final_discharge_dttm, as.POSIXct(NA)),
-    death_28d=if_else(death_or_hospice_by_28d==1L
-       & hospice_discharge==0L, 1L, 0L),
-    time_imv_death = pmin(death_time, first_imv_dttm, na.rm = TRUE),
-    organ_support_death_time =pmin(
-       death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm, na.rm=T), 
-       na.rm=T
-  )
-
-#Need a 7 Day and 48 Hour Outcome Data Frame
-horizon_df_7d <- analytic_df |>
-  filter(time_block > 2 & time_block <= (7 * 24)) |>
-  mutate(
-    imv_death_7d = if_else(
-      time_imv_death >= block_start & time_imv_death < block_end,
-      1L,
-      0L,
-      missing = 0L
-    ),
-    organ_support_7d = if_else(
-      organ_support_death_time >= block_start & organ_support_death_time < block_end,
-      1L,
-      0L,
-      missing = 0L
-    )
-  )
-
-horizon_df_48h <- analytic_df |>
-  filter(time_block > 2 & time_block <= (2 * 24)) |>
-  mutate(
-    imv_death_48h = if_else(
-      time_imv_death >= block_start & time_imv_death < block_end,
-      1L,
-      0L,
-      missing = 0L
-    ),
-    organ_support_48h = if_else(
-      organ_support_death_time >= block_start & organ_support_death_time < block_end,
-      1L,
-      0L,
-      missing = 0L
-    )
-  )
-
-#Have One Model That is Computed with Final Study Population (After Censoring and the Final Weights)
-   #- This will be for free day outcomes and Prior Year Admissions NCO analysises
-weighted_baseline_df <- analytic_df |> 
-  mutate(
-   final_ipcw_weight=trimmed_block_ipcw[n()], .by=c('hospital_block_id', 'icu_arm')) |>
-  filter(
-    (icu_arm==0 & triage_outcome %in% c('In IMC at 24 Hours', 'ICU indication in ED') |
-    icu_arm==1 & triage_outcome %in% c('In ICU at 24 Hours', 'ICU indication in ED')),
-    time_block==2
-  )
-  
+#'
+##----DEFINE Outcomes and Covariates
+outcomes_vector <- c( 
+    'death_or_hospice_by_28d', 
+    'in_hosp_death', 
+    'hospice_discharge',
+    'intubation_death_day7',
+    'organ_support_day7',
+    'organ_support_48hours',
+    'resp_support_free_days28',
+    'icu_days',
+    'imc_days',
+    'icu_or_imc_days',
+    'prior_1yr_admissions')
 
 covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "first_hospital_id" , "first_hospital_type", "albumin_baseline",          
   "device_category_baseline", "pulmonary_vasc", "renal_failure", "liver_disease", "metastatic_cancer", "lung_disease",
@@ -331,6 +282,210 @@ covariates <- c("icu_arm", "time_block", "time_block2", "age", "year", "bmi", "f
   "avg_lactate_baseline", "avg_pco2_baseline", "avg_ph_baseline", "avg_sf_raw_baseline",  "avg_pf_baseline",             
   "sofa_brain_baseline", "sofa_liver_baseline", "sofa_coagulation_baseline", "sofa_kidney_baseline", 
   "antihypertensive_drip_baseline")
+
+##Strategy for Primary Outcome and Other Time-to_event Outcomes
+#Fit a Discrete Hazrard weighted Binary Pooled Logistic Regession
+#For Free Day Outcomes, Use Last Block and Ordinal Logistic Regression
+#Run All Models Once for Point Estimate and Then...
+#Run All Models Within Each Boostrap for Standard Errors
+
+# 1. Helper: build analysis slices & event indicators -------------------------
+analytic_df <- analytic_df |>
+  mutate(time_block2=time_block^2) #Flexible Time Covirate
+
+#Function to Make Datasets for Analysis
+prepare_outcome_slices <- function(df, max_fu = MAX_FU, outcomes = outcomes_vector, covars = covariates) {
+  df <- df |>
+    dplyr::mutate(
+      icu_arm_f = factor(icu_arm, levels = c(0L, 1L), labels = c("IMC", "ICU")),
+      death_time = dplyr::if_else(
+        in_hosp_death == 1L,
+        final_discharge_dttm,
+        as.POSIXct(NA, tz = tz(final_discharge_dttm))
+      ),
+      death_28d = dplyr::if_else(
+        death_or_hospice_by_28d == 1L & hospice_discharge == 0L,
+        1L, 0L
+      ),
+      time_imv_death = pmin(death_time, first_imv_dttm, na.rm = TRUE),
+      organ_support_death_time = pmin(
+        death_time, first_imv_dttm, first_vasoactive_dttm, first_crrt_dttm,
+        na.rm = TRUE
+      )
+    ) 
+
+  # Discrete-hazard 28-day mortality / hospice (pooled logistic)
+  df_28d <- df |>
+    dplyr::filter(time_block > 2, time_block <= max_fu) 
+
+  # Discrete-hazard 7-day IMV/death & organ support/death
+  df_7d <- df |>
+    dplyr::filter(time_block > 2, time_block <= 7 * 24) |>
+    dplyr::mutate(
+      imv_death_7d = dplyr::if_else(
+        time_imv_death >= block_start & time_imv_death < block_end,
+        1L, 0L, missing = 0L
+      ),
+      organ_support_7d = dplyr::if_else(
+        organ_support_death_time >= block_start & organ_support_death_time < block_end,
+        1L, 0L, missing = 0L
+      )
+    )
+
+  # Discrete-hazard 48-hour IMV/death & organ support/death
+  df_48h <- df |>
+    dplyr::filter(time_block > 2, time_block <= 2 * 24) |>
+    dplyr::mutate(
+      imv_death_48h = dplyr::if_else(
+        time_imv_death >= block_start & time_imv_death < block_end,
+        1L, 0L, missing = 0L
+      ),
+      organ_support_48h = dplyr::if_else(
+        organ_support_death_time >= block_start & organ_support_death_time < block_end,
+        1L, 0L, missing = 0L
+      )
+    )
+
+  # Final-population baseline slice (for ordinal free days / NCO)
+  df_base <- df |>
+    dplyr::mutate(
+      final_ipcw_weight = trimmed_block_ipcw[dplyr::n()],
+      .by = c(hospital_block_id, icu_arm)
+    ) |>
+    dplyr::filter(
+      time_block == 2,
+      (icu_arm == 0 & triage_outcome %in% c("In IMC at 24 Hours", "ICU indication in ED")) |
+        (icu_arm == 1 & triage_outcome %in% c("In ICU at 24 Hours", "ICU indication in ED"))
+    ) |>
+    dplyr::mutate(
+      resp_support_free_days28_ord = ordered(resp_support_free_days28)
+    )
+
+  list(df_28d = df_28d, df_7d = df_7d, df_48h = df_48h, df_base = df_base)
+}
+
+outcome_dfs <- prepare_outcome_slices(analytic_df)
+
+#'
+## Compute Discrete Hazard Model with Standardized (i.e., G-computation) causal contrasts
+#We do this Using G-Computation/Standardization
+# See: Noah Greifer: https://ngreifer.github.io/WeightIt/articles/estimating-effects.html
+# Justification for Using Fixed Weights with SuperLeaner and then bootstrap: PMID28219110
+
+fit_discrete_hazard_gcomp <- function( 
+    fit_df,
+    outcome,
+    covars,
+    time_grid,
+    weight_col = "trimmed_block_ipcw",
+    keep_fit=FALSE
+) {
+
+  #Build Model Formula
+  rhs <- paste(unique(covars), collapse = " + ")
+  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs))
+
+  fit <- stats::glm(
+    formula = fml,
+    data = fit_df,
+    family = stats::binomial(link = "logit"),
+    weights = fit_df[[weight_col]]
+  )
+
+  # 2. Standardized g-computation survival & cumulative risk curves
+  base_df <- fit_df |>
+    dplyr::filter(time_block == min(time_block, na.rm = TRUE)) |>
+    dplyr::arrange(hospital_block_id, icu_arm) |>
+    dplyr::distinct(hospital_block_id, .keep_all = TRUE) |>
+    dplyr::select(dplyr::all_of(unique(c(covars, "hospital_block_id", weight_col)))) |>
+    dplyr::select(-dplyr::any_of(c("icu_arm", "time_block", "time_block2", weight_col)))
+
+  grid <- tidyr::crossing(
+    base_df,
+    time_block = sort(unique(time_grid))
+  ) |>
+    dplyr::mutate(time_block2 = time_block^2)
+
+  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
+  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
+
+  curves <- grid |>
+    dplyr::mutate(
+      outcome = outcome,
+      h0 = h0,
+      h1 = h1
+    ) |>
+    dplyr::arrange(hospital_block_id, time_block) |>
+    dplyr::mutate(
+      s0_i = cumprod(1 - h0),
+      s1_i = cumprod(1 - h1),
+      .by = hospital_block_id
+    ) |>
+    dplyr::summarise(
+      outcome = dplyr::first(outcome),
+      surv_imc = mean(s0_i, na.rm = TRUE),
+      surv_icu = mean(s1_i, na.rm = TRUE),
+      risk_imc = 1 - surv_imc,
+      risk_icu = 1 - surv_icu,
+      rd_risk = risk_icu - risk_imc,
+      rr_risk = risk_icu / risk_imc,
+      .by = c(outcome, time_block)
+    )
+
+  horizon_t <- max(curves$time_block)
+  horizon_row <- curves |> dplyr::filter(time_block == horizon_t)
+
+  horizon_summary <- tibble::tibble(
+    outcome = outcome,
+    horizon_time_block = horizon_t,
+    surv_imc = horizon_row$surv_imc,
+    surv_icu = horizon_row$surv_icu,
+    risk_imc = horizon_row$risk_imc,
+    risk_icu = horizon_row$risk_icu,
+    rd_risk = horizon_row$rd_risk,
+    rr_risk = horizon_row$rr_risk
+  )
+
+  out <- list(
+    horizon_summary = horizon_summary,
+    curves = curves
+  )
+  if (keep_fit) {
+    out$fit <- fit
+  }
+  out
+}
+
+outcome_specs <- tibble::tribble(
+  ~outcome,                   ~horizon_hours,    ~df_name,
+  "death_or_hospice_by_28d",  24L * 28L,         "df_28d",
+  "death_28d",                24L * 28L,         "df_28d",
+  "imv_death_7d",             24L * 7L,          "df_7d",
+  "organ_support_7d",         24L * 7L,          "df_7d",
+  "imv_death_48h",            48L,               "df_48h",
+  "organ_support_48h",        48L,               "df_48h"
+)
+
+# Run to Get Point estimates (Later will Need to Boostrap for Standard Errors)
+point_runs <- purrr::pmap(outcome_specs, function(outcome, horizon_hours, df_name) {
+  fit_df <- outcome_dfs[[df_name]]
+  time_grid <- sort(unique(fit_df$time_block))
+  time_grid <- time_grid[time_grid <= horizon_hours]
+
+  fit_discrete_hazard_gcomp(
+    fit_df = fit_df,
+    outcome = outcome,
+    covars = covariates,
+    time_grid = time_grid,
+    weight_col = "trimmed_block_ipcw",
+    keep_fit=T
+  )
+}) |>
+  rlang::set_names(outcome_specs$outcome)
+
+point_horizon_tbl <- purrr::map_dfr(point_runs, "horizon_summary")
+point_curves_tbl  <- purrr::map_dfr(point_runs, "curves")
+point_fits <- purrr::map(point_runs, "fit")
 
 
 outcome_formula <- stats::reformulate(
