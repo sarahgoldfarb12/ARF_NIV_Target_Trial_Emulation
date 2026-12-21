@@ -959,9 +959,15 @@ lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1, seed = seed)
-lrnr_rpart        <- make_learner(Lrnr_rpart)
 lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist", seed = seed)
-lrnr_polspline    <- make_learner(Lrnr_polspline)
+lrnr_xgb_deep <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 0.03, min_child_weight = 15,
+  subsample = 0.8,
+  colsample_bytree = 0.8,
+  tree_method = "hist",
+  nthread = 1,
+  seed = seed
+),
+#lrnr_polspline    <- make_learner(Lrnr_polspline)
 lrnr_mean         <- make_learner(Lrnr_mean)
 
 stack <- sl3::Stack$new(
@@ -970,8 +976,9 @@ stack <- sl3::Stack$new(
   lrnr_glmnet_ridge,
   lrnr_rf,
   lrnr_xgb_shallow,
+  lrnr_xgb_deep,
   lrnr_rpart,
-  lrnr_polspline,
+  #lrnr_polspline,
   lrnr_mean
 )
 
