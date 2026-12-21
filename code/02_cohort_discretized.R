@@ -180,8 +180,7 @@
                   select(hospital_block_id, 
                          final_admission_dttm=block_start_admit, 
                          final_discharge_dttm=block_end_discharge,
-                         final_discharge_category=discharge_location,
-                         prior_1yr_admissions) |>
+                         final_discharge_category=discharge_location) |>
                   distinct(),
                 by = "hospital_block_id")
     
@@ -203,8 +202,7 @@
                          "medication_admin_continuous", # anti_hypertensive_drip, naloxone
                          "labs", # pao2 (for pf), co2, ph, albumin, sodium, potassium, bicarb, wbc, lactate, plt, tbili, cr
                          "patient_assessments", # GCS (for non resp sofa)
-                         "code_status", # code_status
-                         "crrt_therapy"
+                         "code_status"
     )
     
     cat("Subsetting CLIF tables...\n")
@@ -272,12 +270,6 @@
       inner_join(hospital_block_key_obj, by = c("hospitalization_id")) |>
       compute()
     cat("---Continuous medications complete!\n")
-
-    cat("---CRRT Therapy starting...\n")
-    clif_crrt_therapy <- clif_crrt_therapy |>
-      inner_join(hospital_block_key_obj, by = c("hospitalization_id")) |>
-      compute()
-    cat("---CRRT complete!\n")
     
   } # -----------------  End subsetting CLIF tables
   
@@ -303,8 +295,7 @@ baseline_chars <- final_cohort |>
     first_crrt_dttm,
     final_admission_dttm,
     final_discharge_dttm,
-    final_discharge_category,
-    prior_1yr_admissions
+    final_discharge_category
   ) %>% 
   mutate(year = as.integer(year(niv_start))) %>% 
   
@@ -3141,8 +3132,7 @@ assembled_df <- assembled_df %>%
     dc_on_resp_support, 
     icu_days,
     imc_days,
-    icu_or_imc_days,
-    prior_1yr_admissions #Negative Control Outcome
+    icu_or_imc_days
   )
 
 # -----------------  Start adding catch-all imputation rules

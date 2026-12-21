@@ -704,8 +704,15 @@ cohort_size <- data.frame(
     # Identify all "first" pressor events within a hospital block, no matter the time
     crrt_events <- clif_crrt_therapy |>
       select(hospital_block_id, first_crrt_mode=crrt_mode_category, first_crrt_dttm=recorded_dttm) |>
-      head(10)|>
-      collect()
+      # Only keep entries for hospitalizations we are including
+      semi_join(final_cohort, by = "hospital_block_id") |>
+      collect() |>
+      # Order within each hospitalization
+      arrange(hospital_block_id, first_crrt_dttm) |>
+      # Take the first instance per hospitalization
+      group_by(hospital_block_id) |>
+      slice(1) |>
+      ungroup()
     
     # Merge with current patient data
     final_cohort <- final_cohort |>
