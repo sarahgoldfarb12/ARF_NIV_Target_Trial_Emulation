@@ -286,7 +286,7 @@
 }# -------  End setup
 
 
-# Pre-t_0 borrowing uses final_cohort$start_ed, the ADT-derived ED arrival
+# Pre-t_0 borrowing uses labs before t0
 # exported by 00, matched by patient_id and hospital_block_id.
 
 # -----------------  Defining baseline table
@@ -330,22 +330,22 @@ baseline_chars <- final_cohort |>
   left_join(clif_labs %>% 
               collect() %>% 
               distinct() %>%
-              select(hospitalization_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>% 
+              select(hospitalization_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>% 
               filter(str_to_lower(trimws(lab_category)) == "albumin"),
             by = "hospitalization_id") %>% 
   mutate(
     albumin_baseline = if_else(
-      !is.na(lab_collect_dttm) & lab_collect_dttm < t_0,
+      !is.na(lab_result_dttm) & lab_result_dttm < t_0,
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
   group_by(patient_id) %>% 
   arrange(is.na(albumin_baseline),
-          desc(lab_collect_dttm)) %>% 
+          desc(lab_result_dttm)) %>% 
   slice(1) %>% #Defensive coding to take the most recent albumin, in case multiple labs were ordered prior to t0
   ungroup() %>% 
-  select(-lab_collect_dttm, -lab_category, -lab_value, -lab_value_numeric, -hospitalization_id)
+  select(-lab_result_dttm, -lab_category, -lab_value, -lab_value_numeric, -hospitalization_id)
 
 #Create Elixhauser flags using comorbidity package
 elixhauser_flags <- clif_hospital_diagnosis |>
@@ -585,15 +585,12 @@ vary_chars <- vary_chars %>% #Add back dropped rows and apply imputation (carry 
   select(-start_dttm, -end_dttm) %>%
   ungroup() 
 
-#Borrow code status from ADT ED arrival (start_ed) to t_0 for remaining leading missing code_status_category
+#Borrow code status from ADT ED arrival to t_0 for remaining leading missing code_status_category
 code_status_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_code_status %>% 
               collect() %>%
               distinct(),
@@ -602,7 +599,7 @@ code_status_t0 <- vary_chars %>%
   group_by(patient_id, hospital_block_id) %>%
   arrange(start_dttm, .by_group = TRUE) %>%
   mutate(end_dttm = lead(start_dttm)) %>%
-  filter(start_dttm >= start_ed & start_dttm <= t_0) %>%
+  filter(start_dttm <= t_0) %>%
   arrange(desc(start_dttm), .by_group = TRUE) %>%
   slice(1) %>%
   ungroup() %>%
@@ -654,15 +651,12 @@ vary_chars <- vary_chars %>%
   ungroup()
 
 
-#Borrow temp from ADT ED arrival (start_ed) to t_0 for remaining leading missing temp
+#Borrow temp from ADT ED arrival to t_0 for remaining leading missing temp
 temp_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_vitals %>% 
               collect() %>% 
               select(patient_id,
@@ -674,7 +668,7 @@ temp_t0 <- vary_chars %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  filter(recorded_dttm <= t_0) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(temp_t0 = mean(vital_value, na.rm = TRUE),
             .groups = "drop")
@@ -724,15 +718,12 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_map, .direction = "down") %>%
   ungroup()
 
-#Borrow MAP from ADT ED arrival (start_ed) to t_0 for remaining leading missing avg_map
+#Borrow MAP from ADT ED arrival to t_0 for remaining leading missing avg_map
 map_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_vitals %>% 
               collect() %>% 
               select(patient_id,
@@ -744,7 +735,7 @@ map_t0 <- vary_chars %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  filter(recorded_dttm <= t_0) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_map_t0 = mean(vital_value, na.rm = TRUE),
             .groups = "drop")
@@ -796,15 +787,11 @@ vary_chars <- vary_chars %>%
   tidyr::fill(device_category, .direction = "down") %>%
   ungroup()
 
-#Borrow resp device from ADT ED arrival (start_ed) to t_0 for remaining leading missing device_category
+#Borrow resp device from ADT ED arrival to t_0 for remaining leading missing device_category
 resp_support_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_respiratory_support %>% 
               collect() %>% 
               select(patient_id,
@@ -813,7 +800,7 @@ resp_support_t0 <- vary_chars %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  filter(recorded_dttm <= t_0) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   arrange(is.na(device_category), desc(recorded_dttm), .by_group = TRUE) %>%
   slice(1) %>% 
@@ -865,15 +852,11 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_hr, .direction = "down") %>%
   ungroup() 
 
-#Borrow heart rate from ADT ED arrival (start_ed) to t_0 for remaining leading missing avg_hr
+#Borrow heart rate from ADT ED arrival to t_0 for remaining leading missing avg_hr
 hr_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_vitals %>% 
               collect() %>% 
               select(patient_id,
@@ -885,7 +868,7 @@ hr_t0 <- vary_chars %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  filter(recorded_dttm <= t_0) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_hr_t0 = mean(vital_value, na.rm = TRUE),
             .groups = "drop")
@@ -936,15 +919,11 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_rr, .direction = "down") %>%
   ungroup() 
 
-#Borrow respiratory rate from ADT ED arrival (start_ed) to t_0 for remaining leading missing avg_rr
+#Borrow respiratory rate from ADT ED arrival to t_0 for remaining leading missing avg_rr
 rr_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_vitals %>% 
               collect() %>% 
               select(patient_id,
@@ -956,7 +935,7 @@ rr_t0 <- vary_chars %>%
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0) %>% 
+  filter(recorded_dttm <= t_0) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_rr_t0 = mean(vital_value, na.rm = TRUE),
             .groups = "drop")
@@ -982,14 +961,14 @@ SODIUM_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name ==
 sodium <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "sodium") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     sodium = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -997,7 +976,7 @@ sodium <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          sodium >= SODIUM_MIN & sodium <= SODIUM_MAX) %>% 
   summarise(avg_sodium = if_else(all(is.na(sodium)), NA_real_, mean(sodium, na.rm = TRUE)),
             .groups = "drop")
@@ -1012,29 +991,25 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_sodium, .direction = "down") %>%
   ungroup() 
 
-#Borrow sodium from ADT ED arrival (start_ed) to t_0 for remaining missing avg_sodium
+#Borrow sodium from ADT ED arrival to t_0 for remaining missing avg_sodium
 sodium_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "sodium") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     sodium = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          sodium >= SODIUM_MIN & sodium <= SODIUM_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_sodium_t0 = mean(sodium, na.rm = TRUE),
@@ -1062,14 +1037,14 @@ POTASSIUM_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name
 potassium <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "potassium") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     potassium = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1077,7 +1052,7 @@ potassium <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          potassium >= POTASSIUM_MIN & potassium <= POTASSIUM_MAX) %>% 
   summarise(avg_potassium = if_else(all(is.na(potassium)), NA_real_, mean(potassium, na.rm = TRUE)),
             .groups = "drop")
@@ -1092,29 +1067,25 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_potassium, .direction = "down") %>%
   ungroup() 
 
-#Borrow potassium from ADT ED arrival (start_ed) to t_0 for remaining missing avg_potassium
+#Borrow potassium from ADT ED arrival to t_0 for remaining missing avg_potassium
 potassium_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "potassium") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     potassium = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          potassium >= POTASSIUM_MIN & potassium <= POTASSIUM_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_potassium_t0 = mean(potassium, na.rm = TRUE),
@@ -1142,14 +1113,14 @@ WBC_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "w
 wbc <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "wbc") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     wbc = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1157,7 +1128,7 @@ wbc <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          wbc >= WBC_MIN & wbc <= WBC_MAX) %>% 
   summarise(avg_wbc = if_else(all(is.na(wbc)), NA_real_, mean(wbc, na.rm = TRUE)),
             .groups = "drop")
@@ -1172,29 +1143,25 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_wbc, .direction = "down") %>%
   ungroup()
 
-#Borrow WBC from ADT ED arrival (start_ed) to t_0 for remaining missing avg_wbc
+#Borrow WBC from ADT ED arrival to t_0 for remaining missing avg_wbc
 wbc_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "wbc") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     wbc = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          wbc >= WBC_MIN & wbc <= WBC_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_wbc_t0 = mean(wbc, na.rm = TRUE),
@@ -1221,14 +1188,14 @@ BICARB_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name ==
 bicarb <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "bicarbonate") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     bicarb = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1236,7 +1203,7 @@ bicarb <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          bicarb >= BICARB_MIN & bicarb <= BICARB_MAX) %>% 
   summarise(avg_bicarb = if_else(all(is.na(bicarb)), NA_real_, mean(bicarb, na.rm = TRUE)),
             .groups = "drop")
@@ -1256,24 +1223,20 @@ bicarb_t0 <- vary_chars %>%
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "bicarbonate") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     bicarb = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          bicarb >= BICARB_MIN & bicarb <= BICARB_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_bicarb_t0 = mean(bicarb, na.rm = TRUE),
@@ -1300,14 +1263,14 @@ LACTATE_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name =
 lactate <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "lactate") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     lactate = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1315,7 +1278,7 @@ lactate <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          lactate >= LACTATE_MIN & lactate <= LACTATE_MAX) %>% 
   summarise(avg_lactate = if_else(all(is.na(lactate)), NA_real_, mean(lactate, na.rm = TRUE)),
             .groups = "drop")
@@ -1330,29 +1293,26 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_lactate, .direction = "down") %>%
   ungroup()
 
-#Borrow lactate from ADT ED arrival (start_ed) to t_0 for remaining missing avg_lactate
+#Borrow lactate from ADT ED arrival to t_0 for remaining missing avg_lactate
 lactate_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "lactate") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     lactate = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          lactate >= LACTATE_MIN & lactate <= LACTATE_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_lactate_t0 = mean(lactate, na.rm = TRUE),
@@ -1426,15 +1386,12 @@ vary_chars <- vary_chars %>%
   ungroup() %>% 
   select(-avg_gcs)
 
-#Borrow GCS from ADT ED arrival (start_ed) to t_0 for remaining missing sofa_brain
+#Borrow GCS from ADT ED arrival to t_0 for remaining missing sofa_brain
 gcs_total_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_patient_assessments %>% 
               collect() %>% 
               select(patient_id, recorded_dttm, assessment_category, numerical_value) %>%
@@ -1448,7 +1405,7 @@ gcs_total_t0 <- vary_chars %>%
       NA_real_
     )
   ) %>% 
-  filter(recorded_dttm >= start_ed & recorded_dttm <= t_0,
+  filter(recorded_dttm <= t_0,
          gcs_total >= GCS_MIN & gcs_total <= GCS_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_gcs_t0 = mean(gcs_total, na.rm = TRUE),
@@ -1500,14 +1457,14 @@ BILIRUBIN_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name
 bilirubin_total <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "bilirubin_total") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     bilirubin_total = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1515,7 +1472,7 @@ bilirubin_total <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          bilirubin_total >= BILIRUBIN_MIN & bilirubin_total <= BILIRUBIN_MAX) %>% 
   summarise(bilirubin_total = if_else(all(is.na(bilirubin_total)), NA_real_, mean(bilirubin_total, na.rm = TRUE)),
             .groups = "drop")
@@ -1546,29 +1503,26 @@ vary_chars <- vary_chars %>%
   ungroup() %>% 
   select(-bilirubin_total)
 
-#Borrow bilirubin from ADT ED arrival (start_ed) to t_0 for remaining missing sofa_liver
+#Borrow bilirubin from ADT ED arrival to t_0 for remaining missing sofa_liver
 bilirubin_total_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "bilirubin_total") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     bilirubin_total = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          bilirubin_total >= BILIRUBIN_MIN & bilirubin_total <= BILIRUBIN_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(bilirubin_total_t0 = mean(bilirubin_total, na.rm = TRUE),
@@ -1617,14 +1571,14 @@ PLATELET_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name 
 platelet_count <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "platelet_count") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     platelet_count = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1632,7 +1586,7 @@ platelet_count <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          platelet_count >= PLATELET_MIN & platelet_count <= PLATELET_MAX) %>% 
   summarise(platelet_count = if_else(all(is.na(platelet_count)), NA_real_, mean(platelet_count, na.rm = TRUE)),
             .groups = "drop")
@@ -1663,29 +1617,26 @@ vary_chars <- vary_chars %>%
   ungroup() %>% 
   select(-platelet_count)
 
-#Borrow platelet count from ADT ED arrival (start_ed) to t_0 for remaining missing sofa_coagulation
+#Borrow platelet count from ADT ED arrival to t_0 for remaining missing sofa_coagulation
 platelet_count_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "platelet_count") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     platelet_count = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          platelet_count >= PLATELET_MIN & platelet_count <= PLATELET_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(platelet_count_t0 = mean(platelet_count, na.rm = TRUE),
@@ -1734,14 +1685,14 @@ CREATININE_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_nam
 creatinine <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "creatinine") %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     creatinine = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1749,7 +1700,7 @@ creatinine <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          creatinine >= CREATININE_MIN & creatinine <= CREATININE_MAX) %>% 
   summarise(avg_creatinine = if_else(all(is.na(creatinine)), NA_real_, mean(creatinine, na.rm = TRUE)),
             .groups = "drop")
@@ -1780,29 +1731,26 @@ vary_chars <- vary_chars %>%
   ungroup() %>% 
   select(-avg_creatinine)
 
-#Borrow creatinine from ADT ED arrival (start_ed) to t_0 for remaining missing sofa_kidney
+#Borrow creatinine from ADT ED arrival to t_0 for remaining missing sofa_kidney
 creatinine_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) == "creatinine") %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     creatinine = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter(lab_result_dttm <= t_0,
          creatinine >= CREATININE_MIN & creatinine <= CREATININE_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_creatinine_t0 = mean(creatinine, na.rm = TRUE),
@@ -1851,14 +1799,14 @@ PCO2_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "
 pco2 <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) %in% c("pco2_arterial", "pco2_venous")) %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     pco2 = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1866,7 +1814,7 @@ pco2 <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          pco2 >= PCO2_MIN & pco2 <= PCO2_MAX) %>% 
   summarise(avg_pco2 = if_else(all(is.na(pco2)), NA_real_, mean(pco2, na.rm = TRUE)),
             .groups = "drop")
@@ -1881,29 +1829,26 @@ vary_chars <- vary_chars %>%
   tidyr::fill(avg_pco2, .direction = "down") %>%
   ungroup()
 
-#Borrow PCO2 from ADT ED arrival (start_ed) to t_0 for remaining missing avg_pco2
+#Borrow PCO2 from ADT ED arrival to t_0 for remaining missing avg_pco2
 pco2_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) %in% c("pco2_arterial", "pco2_venous")) %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     pco2 = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
-  filter(lab_collect_dttm >= start_ed & lab_collect_dttm <= t_0,
+  filter( lab_result_dttm <= t_0,
          pco2 >= PCO2_MIN & pco2 <= PCO2_MAX) %>% 
   group_by(patient_id, hospital_block_id) %>% 
   summarise(avg_pco2_t0 = mean(pco2, na.rm = TRUE),
@@ -1931,14 +1876,14 @@ PH_MAX <- outlier_thresholds$upper_limit[outlier_thresholds$variable_name == "ph
 ph <- vary_chars %>% 
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) %in% c("ph_arterial", "ph_venous")) %>% 
               distinct(),
             by = "patient_id",
             relationship = "many-to-many") %>%
   mutate(
     ph = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
@@ -1946,7 +1891,7 @@ ph <- vary_chars %>%
   group_by(patient_id, 
            hospital_block_id, 
            time_block) %>% 
-  filter(lab_collect_dttm >= block_start & lab_collect_dttm < block_end,
+  filter(lab_result_dttm >= block_start & lab_result_dttm < block_end,
          ph >= PH_MIN & ph <= PH_MAX) %>% 
   summarise(avg_ph = if_else(all(is.na(ph)), NA_real_, mean(ph, na.rm = TRUE)),
             .groups = "drop")
@@ -1969,31 +1914,27 @@ vary_chars <- vary_chars %>%
   ) %>%
   ungroup()
 
-#Borrow pH from ADT ED arrival (start_ed) to t_0 for remaining missing avg_ph
+#Borrow pH from ADT ED arrival to t_0 for remaining missing avg_ph
 ph_t0 <- vary_chars %>% 
   filter(time_block == 0) %>%
   select(patient_id, hospital_block_id, t_0) %>%
   distinct() %>%
-  left_join(final_cohort %>%
-              select(patient_id, hospital_block_id, start_ed) %>%
-              distinct(),
-            by = c("patient_id", "hospital_block_id")) %>%
+
   left_join(clif_labs %>% 
               collect() %>% 
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               filter(str_to_lower(trimws(lab_category)) %in% c("ph_arterial", "ph_venous")) %>% 
               distinct(),
             by = "patient_id") %>%
   mutate(
     ph = if_else(
-      !is.na(lab_collect_dttm),
+      !is.na(lab_result_dttm),
       coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value))),
       NA_real_
     )
   ) %>% 
   filter(
-    lab_collect_dttm >= start_ed,
-    lab_collect_dttm <= t_0,
+    lab_result_dttm <= t_0,
     ph >= PH_MIN,
     ph <= PH_MAX
   ) %>% 
@@ -2207,15 +2148,15 @@ PF4 <- PF3 %>%
   ungroup() %>% 
   left_join(clif_labs %>% 
               collect() %>%
-              select(patient_id, lab_collect_dttm, lab_category, lab_value, lab_value_numeric) %>%
+              select(patient_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric) %>%
               mutate(pao2 = coalesce(lab_value_numeric, suppressWarnings(as.numeric(lab_value)))) %>% 
               filter(str_to_lower(trimws(lab_category)) == "po2_arterial",
                      pao2 >= PAO2_MIN, 
                      pao2 <= PAO2_MAX) %>% 
               distinct(), 
             by = join_by(patient_id, 
-                         fio2_time_start <= lab_collect_dttm,
-                         fio2_time_end > lab_collect_dttm),
+                         fio2_time_start <= lab_result_dttm,
+                         fio2_time_end > lab_result_dttm),
             relationship = "many-to-many") 
 
 #Intermediate DF5: calculate pf on the hospitalization id, device period, and time block level -> there is a unique sf for each unique comb.

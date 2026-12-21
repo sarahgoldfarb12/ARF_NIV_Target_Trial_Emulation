@@ -966,7 +966,7 @@ lrnr_xgb_deep <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 
   tree_method = "hist",
   nthread = 1,
   seed = seed
-),
+)
 #lrnr_polspline    <- make_learner(Lrnr_polspline)
 lrnr_mean         <- make_learner(Lrnr_mean)
 
@@ -977,7 +977,6 @@ stack <- sl3::Stack$new(
   lrnr_rf,
   lrnr_xgb_shallow,
   lrnr_xgb_deep,
-  lrnr_rpart,
   #lrnr_polspline,
   lrnr_mean
 )
