@@ -61,6 +61,7 @@ rhs_fml <- paste(unique(covariates), collapse = " + ")
 vars_with_na <- mi_obj$vars_with_na
 
 # Fast g-comp helper that groups by boot_id (safe for duplicate sampled clusters)
+# Drop-in replacement for fit_dh_gcomp_boot()
 fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_block_ipcw") {
   fml <- stats::as.formula(paste0(outcome, " ~ ", rhs_fml))
   fit <- stats::glm(
@@ -72,45 +73,57 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
     y = FALSE
   )
 
+  # 1 row per boot_id (just N rows, NOT N * T)
   min_t <- min(fit_dt$time_block, na.rm = TRUE)
   base_g <- fit_dt[time_block == min_t]
   data.table::setorder(base_g, boot_id, icu_arm)
   base_g <- unique(base_g, by = "boot_id")
-  drop_cols <- intersect(c("icu_arm", "time_block", "time_block2", weight_col, outcome), names(base_g))
-  base_g <- base_g[, setdiff(names(base_g), drop_cols), with = FALSE]
+  base_g[, `:=`(icu_arm = 0L, time_block = 0, time_block2 = 0)]
 
-  grid <- tidyr::crossing(base_g, time_block = time_grid) |>
-    dplyr::mutate(time_block2 = time_block^2)
+  # Baseline linear predictor once per patient
+  eta0 <- as.numeric(stats::predict(fit, newdata = base_g, type = "link"))
 
-  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
-  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
+  coefs <- stats::coef(fit)
+  beta_arm <- if (!is.na(coefs["icu_arm"]))     unname(coefs["icu_arm"])     else 0
+  beta_t1  <- if (!is.na(coefs["time_block"]))  unname(coefs["time_block"])  else 0
+  beta_t2  <- if (!is.na(coefs["time_block2"])) unname(coefs["time_block2"]) else 0
 
-  curves <- data.table::as.data.table(grid)
-  curves[, `:=`(h0 = h0, h1 = h1)]
-  data.table::setorder(curves, boot_id, time_block)
-  curves[, `:=`(s0_i = cumprod(1 - h0), s1_i = cumprod(1 - h1)), by = boot_id]
+  t_eff <- beta_t1 * time_grid + beta_t2 * (time_grid^2)
 
-  horizon_t <- max(time_grid)
-  h_row <- curves[time_block == horizon_t, .(
-    surv_imc = mean(s0_i, na.rm = TRUE),
-    surv_icu = mean(s1_i, na.rm = TRUE)
-  )]
+  # Accumulate survival in two length-N vectors (no crossing/grid allocation)
+  s0 <- rep(1, length(eta0))
+  s1 <- rep(1, length(eta0))
+  for (tj in t_eff) {
+    s0 <- s0 * (1 - stats::plogis(eta0 + tj))
+    s1 <- s1 * (1 - stats::plogis(eta0 + beta_arm + tj))
+  }
+
+  surv_imc <- mean(s0, na.rm = TRUE)
+  surv_icu <- mean(s1, na.rm = TRUE)
+  risk_imc <- 1 - surv_imc
+  risk_icu <- 1 - surv_icu
 
   tibble::tibble(
     outcome = outcome,
-    horizon_time_block = horizon_t,
-    surv_imc = h_row$surv_imc,
-    surv_icu = h_row$surv_icu,
-    risk_imc = 1 - h_row$surv_imc,
-    risk_icu = 1 - h_row$surv_icu,
-    rd_risk  = (1 - h_row$surv_icu) - (1 - h_row$surv_imc),
-    rr_risk  = (1 - h_row$surv_icu) / (1 - h_row$surv_imc)
+    horizon_time_block = max(time_grid),
+    surv_imc = surv_imc,
+    surv_icu = surv_icu,
+    risk_imc = risk_imc,
+    risk_icu = risk_icu,
+    rd_risk  = risk_icu - risk_imc,
+    rr_risk  = risk_icu / risk_imc
   )
 }
+
 
 # ------------------------------------------------------------------
 # 2. One Boot-MI replicate function
 # ------------------------------------------------------------------
+log_dir <- file.path(project_location, "log")
+dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
+log_file <- file.path(log_dir, "boot_progress.log")
+unlink(log_file)
+
 run_one_boot_mi <- function(b) {
   # Cluster bootstrap with unique boot_id per draw
   draw_idx <- sample.int(n_clusters, size = n_clusters, replace = TRUE)
@@ -173,6 +186,10 @@ run_one_boot_mi <- function(b) {
       rr_risk  = mean(risk_icu) / mean(risk_imc),
       .by = outcome
     )
+
+  # Inside run_one_boot_mi(b), right before returning:
+  cat(sprintf("[%s] finished boot %d\n", Sys.time(), b),
+  file = log_file, append = TRUE)
 }
 
 # ------------------------------------------------------------------
