@@ -22,7 +22,8 @@ packages <- c(
                   "magrittr",
                   "yaml",
                   "this.path",
-                  "marginaleffects"
+                  "marginaleffects",
+                  "mice"
                   )
     install_if_missing <- function(package) {
       if (!require(package, character.only = TRUE)) {
