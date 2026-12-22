@@ -1,162 +1,226 @@
-library(data.table)
+#------------------------------------------------------------------
+### Boostrapped Standard Errors and Confidence Intervals
+#------------------------------------------------------------------
 
-# 1. Cap BLAS/OpenMP threads to 1
-Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1")
-if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {
-  RhpcBLASctl::blas_set_num_threads(1)
-  RhpcBLASctl::omp_set_num_threads(1)
-}
+B_BOOT <- 10L      # Increase to 500L for final manuscript CIs
+M_BOOT <- 1L        # Imputations per bootstrap replicate
+BOOT_SEED <- 32284L
 
-# 2. Prepare data and design matrix preserving exact factor levels from outcome_fit
-outcome_formula <- formula(outcome_fit)
-model_vars <- all.vars(outcome_formula)
-rhs_terms <- delete.response(terms(outcome_formula))
-fit_xlev <- outcome_fit$xlevels
+# ------------------------------------------------------------------
+# 1. Precompute minimal objects ONCE outside the bootstrap loop
+# ------------------------------------------------------------------
+exclude_cols <- c("icu_arm", "time_block", "time_block2")
+aux_cols <- c("triage_outcome", "death_hospice_summary")
+base_covars <- setdiff(unique(covariates), c(exclude_cols, "hospital_block_id"))
+obs_covars <- setdiff(base_covars, mi_obj$vars_with_na)
 
-dt <- as.data.table(analytic_df)
-dt <- na.omit(dt, cols = c(model_vars, "trimmed_block_ipcw"))
-dt[, orig_row := .I]
+# 1 row per hospital_block_id with ONLY baseline covariates + aux_cols
+base_1row <- analytic_df |>
+  dplyr::mutate(
+    death_hospice_summary = as.integer(any(death_or_hospice_by_28d == 1L, na.rm = TRUE)),
+    .by = hospital_block_id
+  ) |>
+  dplyr::arrange(hospital_block_id, time_block) |>
+  dplyr::distinct(hospital_block_id, .keep_all = TRUE) |>
+  dplyr::select(dplyr::all_of(c("hospital_block_id", base_covars, aux_cols))) |>
+  dplyr::mutate(dplyr::across(dplyr::where(is.character), as.factor))
 
-X_all <- model.matrix(rhs_terms, data = dt, xlev = fit_xlev)
-y_all <- dt[[model_vars[1]]]
-w_all <- dt$trimmed_block_ipcw
+# Precompute predictor matrix and method vector ONCE for mice
+imp_template <- base_1row |> dplyr::select(dplyr::all_of(c(base_covars, aux_cols)))
+boot_meth <- mice::make.method(imp_template)
+boot_meth[aux_cols] <- ""
+boot_pred <- mice::make.predictorMatrix(imp_template)
 
-all_time_blocks <- sort(unique(dt$time_block))
-n_times <- length(all_time_blocks)
+# Precompute minimal outcome slices (drop vars_with_na so we join them fresh)
+base_slices_once <- prepare_outcome_slices(analytic_df)
 
-# 1 baseline row per hospital_block_id
-setorder(dt, hospital_block_id, time_block)
-base_dt <- unique(dt, by = "hospital_block_id")
-unique_ids <- base_dt$hospital_block_id
-n_ids <- length(unique_ids)
+keep_28d <- unique(c("hospital_block_id", "icu_arm", "time_block", "time_block2",
+                     "trimmed_block_ipcw", "death_or_hospice_by_28d", "death_28d", obs_covars))
+keep_7d  <- unique(c("hospital_block_id", "icu_arm", "time_block", "time_block2",
+                     "trimmed_block_ipcw", "imv_death_7d", "organ_support_7d", obs_covars))
+keep_48h <- unique(c("hospital_block_id", "icu_arm", "time_block", "time_block2",
+                     "trimmed_block_ipcw", "imv_death_48h", "organ_support_48h", obs_covars))
 
-format_arm <- function(val, template_col) {
-  if (is.factor(template_col)) factor(as.character(val), levels = levels(template_col))
-  else as(val, class(template_col))
-}
-
-# Small [n_ids x p] matrix with time_block = 0, time_block2 = 0, icu_arm = 0
-base_zero <- copy(base_dt)
-base_zero[, `:=`(
-  icu_arm = format_arm(0, dt$icu_arm),
-  time_block = 0,
-  time_block2 = 0
-)]
-X_base_0 <- model.matrix(rhs_terms, data = base_zero, xlev = fit_xlev)
-
-# Tiny [n_times x p] matrices for time effects in arm 0 and arm 1
-zero_row <- base_zero[1]
-X_origin <- model.matrix(rhs_terms, data = zero_row, xlev = fit_xlev)
-
-make_time_delta <- function(arm_val) {
-  t_dt <- zero_row[rep(1L, n_times)]
-  t_dt[, `:=`(
-    icu_arm = format_arm(arm_val, dt$icu_arm),
-    time_block = all_time_blocks,
-    time_block2 = all_time_blocks^2
-  )]
-  Xt <- model.matrix(rhs_terms, data = t_dt, xlev = fit_xlev)
-  sweep(Xt, 2, as.vector(X_origin), "-")
-}
-
-X_time_delta_0 <- make_time_delta(0)
-X_time_delta_1 <- make_time_delta(1)
-
-id_to_rows <- split(dt$orig_row, dt$hospital_block_id)[as.character(unique_ids)]
-
-# 3. Bootstrap iteration function
-run_boot_ultra <- function(b, id_rows, X, y, w, Xb0, Xtd0, Xtd1, times, n_id) {
-  sampled_idx <- sample.int(n_id, size = n_id, replace = TRUE)
-  train_rows <- unlist(id_rows[sampled_idx], use.names = FALSE)
-  
-  fit <- glm.fit(
-    x = X[train_rows, , drop = FALSE],
-    y = y[train_rows],
-    weights = w[train_rows],
-    family = binomial()
-  )
-  beta <- fit$coefficients
-  beta[is.na(beta)] <- 0
-  
-  eta_base <- as.vector(Xb0[sampled_idx, , drop = FALSE] %*% beta)
-  eta_t0   <- as.vector(Xtd0 %*% beta)
-  eta_t1   <- as.vector(Xtd1 %*% beta)
-  
-  h0 <- plogis(outer(eta_t0, eta_base, "+"))
-  h1 <- plogis(outer(eta_t1, eta_base, "+"))
-  
-  surv_mat_0 <- exp(apply(log1p(-h0), 2, cumsum))
-  surv_mat_1 <- exp(apply(log1p(-h1), 2, cumsum))
-  
-  risk_0 <- 1 - rowMeans(surv_mat_0, na.rm = TRUE)
-  risk_1 <- 1 - rowMeans(surv_mat_1, na.rm = TRUE)
-  
-  data.table(
-    boot_iter = b,
-    time_block = times,
-    risk_0 = risk_0,
-    risk_1 = risk_1,
-    rd = risk_1 - risk_0,
-    rr = risk_1 / risk_0
-  )
-}
-
-# 4. Run 1 verification iteration first
-set.seed(2026)
-t0 <- Sys.time()
-test_1 <- run_boot_ultra(
-  b = 1, id_rows = id_to_rows, X = X_all, y = y_all, w = w_all,
-  Xb0 = X_base_0, Xtd0 = X_time_delta_0, Xtd1 = X_time_delta_1,
-  times = all_time_blocks, n_id = n_ids
+# Convert to data.table for fast keyed subsetting inside each worker
+slices_dt <- list(
+  df_28d = data.table::as.data.table(base_slices_once$df_28d[, intersect(keep_28d, names(base_slices_once$df_28d))]),
+  df_7d  = data.table::as.data.table(base_slices_once$df_7d[,  intersect(keep_7d,  names(base_slices_once$df_7d))]),
+  df_48h = data.table::as.data.table(base_slices_once$df_48h[, intersect(keep_48h, names(base_slices_once$df_48h))])
 )
-print(Sys.time() - t0)
-print(head(test_1))
-print(tail(test_1))
+rm(base_slices_once); gc()
 
-library(parallel)
-library(data.table)
+time_grids <- list(
+  df_28d = sort(unique(slices_dt$df_28d$time_block)),
+  df_7d  = sort(unique(slices_dt$df_7d$time_block)),
+  df_48h = sort(unique(slices_dt$df_48h$time_block))
+)
 
-# Optional: suppress the expected non-integer weight warning inside the loop
-run_boot_quiet <- function(b) {
-  suppressWarnings(
-    run_boot_ultra(
-      b = b, id_rows = id_to_rows, X = X_all, y = y_all, w = w_all,
-      Xb0 = X_base_0, Xtd0 = X_time_delta_0, Xtd1 = X_time_delta_1,
-      times = all_time_blocks, n_id = n_ids
-    )
+all_ids <- unique(base_1row$hospital_block_id)
+n_clusters <- length(all_ids)
+rhs_fml <- paste(unique(covariates), collapse = " + ")
+vars_with_na <- mi_obj$vars_with_na
+
+# Fast g-comp helper that groups by boot_id (safe for duplicate sampled clusters)
+fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_block_ipcw") {
+  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs_fml))
+  fit <- stats::glm(
+    formula = fml,
+    data = fit_dt,
+    family = stats::binomial(link = "logit"),
+    weights = fit_dt[[weight_col]],
+    model = FALSE,
+    y = FALSE
+  )
+
+  min_t <- min(fit_dt$time_block, na.rm = TRUE)
+  base_g <- fit_dt[time_block == min_t]
+  data.table::setorder(base_g, boot_id, icu_arm)
+  base_g <- unique(base_g, by = "boot_id")
+  drop_cols <- intersect(c("icu_arm", "time_block", "time_block2", weight_col, outcome), names(base_g))
+  base_g <- base_g[, setdiff(names(base_g), drop_cols), with = FALSE]
+
+  grid <- tidyr::crossing(base_g, time_block = time_grid) |>
+    dplyr::mutate(time_block2 = time_block^2)
+
+  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
+  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
+
+  curves <- data.table::as.data.table(grid)
+  curves[, `:=`(h0 = h0, h1 = h1)]
+  data.table::setorder(curves, boot_id, time_block)
+  curves[, `:=`(s0_i = cumprod(1 - h0), s1_i = cumprod(1 - h1)), by = boot_id]
+
+  horizon_t <- max(time_grid)
+  h_row <- curves[time_block == horizon_t, .(
+    surv_imc = mean(s0_i, na.rm = TRUE),
+    surv_icu = mean(s1_i, na.rm = TRUE)
+  )]
+
+  tibble::tibble(
+    outcome = outcome,
+    horizon_time_block = horizon_t,
+    surv_imc = h_row$surv_imc,
+    surv_icu = h_row$surv_icu,
+    risk_imc = 1 - h_row$surv_imc,
+    risk_icu = 1 - h_row$surv_icu,
+    rd_risk  = (1 - h_row$surv_icu) - (1 - h_row$surv_imc),
+    rr_risk  = (1 - h_row$surv_icu) / (1 - h_row$surv_imc)
   )
 }
 
-# Run 500 replicates across 4 cores (leaves 1 core free for your session)
-set.seed(2026)
-t0 <- Sys.time()
-boot_list <- mclapply(1:, run_boot_quiet, mc.cores = 4)
-print(Sys.time() - t0)
+# ------------------------------------------------------------------
+# 2. One Boot-MI replicate function
+# ------------------------------------------------------------------
+run_one_boot_mi <- function(b) {
+  # Cluster bootstrap with unique boot_id per draw
+  draw_idx <- sample.int(n_clusters, size = n_clusters, replace = TRUE)
+  id_map <- data.table::data.table(
+    boot_id = seq_len(n_clusters),
+    hospital_block_id = all_ids[draw_idx]
+  )
 
-# Check that all 500 iterations returned valid data.tables
-valid_idx <- vapply(boot_list, is.data.table, logical(1))
-message("Successful iterations: ", sum(valid_idx), " / 500")
+  # Resample 1-row baseline table and run mice (m = M_BOOT)
+  boot_base <- base_1row[draw_idx, ]
+  if (length(vars_with_na) > 0L) {
+    imp_in <- boot_base[, c(base_covars, aux_cols), drop = FALSE]
+    imp_b <- mice::mice(
+      imp_in,
+      m = M_BOOT,
+      maxit = 5,
+      method = boot_meth,
+      predictorMatrix = boot_pred,
+      printFlag = FALSE
+    )
+    patches_b <- lapply(seq_len(M_BOOT), function(k) {
+      dt_k <- data.table::as.data.table(mice::complete(imp_b, action = k)[, vars_with_na, drop = FALSE])
+      dt_k[, boot_id := seq_len(n_clusters)]
+      dt_k
+    })
+  } else {
+    patches_b <- list(NULL)
+  }
 
-boot_results <- rbindlist(boot_list[valid_idx])
-saveRDS(boot_results, "ccw_boot_results.rds")
+  # Expand each minimal slice once for this bootstrap draw using allow.cartesian = TRUE
+  boot_slices <- lapply(slices_dt, function(sl) {
+    sl[id_map, on = "hospital_block_id", allow.cartesian = TRUE, nomatch = 0L]
+  })
 
-# Summarize SEs and 95% percentile CIs at every time_block
-boot_summary <- boot_results[, .(
-  se_risk_0   = sd(risk_0, na.rm = TRUE),
-  risk_0_low  = quantile(risk_0, 0.025, na.rm = TRUE),
-  risk_0_high = quantile(risk_0, 0.975, na.rm = TRUE),
-  se_risk_1   = sd(risk_1, na.rm = TRUE),
-  risk_1_low  = quantile(risk_1, 0.025, na.rm = TRUE),
-  risk_1_high = quantile(risk_1, 0.975, na.rm = TRUE),
-  se_rd       = sd(rd, na.rm = TRUE),
-  rd_low      = quantile(rd, 0.025, na.rm = TRUE),
-  rd_high     = quantile(rd, 0.975, na.rm = TRUE),
-  se_rr       = sd(rr, na.rm = TRUE),
-  rr_low      = quantile(rr, 0.025, na.rm = TRUE),
-  rr_high     = quantile(rr, 0.975, na.rm = TRUE)
-), by = time_block]
+  # Fit across M_BOOT imputations and average within replicate b
+  rep_res <- purrr::imap_dfr(patches_b, function(patch_k, k) {
+    slices_k <- if (is.null(patch_k)) {
+      boot_slices
+    } else {
+      lapply(boot_slices, function(sl) sl[patch_k, on = "boot_id", nomatch = 0L])
+    }
 
-saveRDS(boot_summary, "ccw_boot_summary.rds")
+    purrr::pmap_dfr(outcome_specs, function(outcome, horizon_hours, df_name) {
+      tg <- time_grids[[df_name]]
+      tg <- tg[tg <= horizon_hours]
+      fit_dh_gcomp_boot(slices_k[[df_name]], outcome = outcome, time_grid = tg)
+    }) |>
+      dplyr::mutate(.imp = k)
+  })
 
-# Print end-of-follow-up summary (time_block = 672)
-print(boot_summary[time_block == max(time_block)])
+  rep_res |>
+    dplyr::summarise(
+      boot_id = b,
+      horizon_time_block = dplyr::first(horizon_time_block),
+      surv_imc = mean(surv_imc),
+      surv_icu = mean(surv_icu),
+      risk_imc = mean(risk_imc),
+      risk_icu = mean(risk_icu),
+      rd_risk  = mean(rd_risk),
+      rr_risk  = mean(risk_icu) / mean(risk_imc),
+      .by = outcome
+    )
+}
+
+# ------------------------------------------------------------------
+# 3. Execute in parallel with reproducible L'Ecuyer-CMRG streams
+# ------------------------------------------------------------------
+RNGkind("L'Ecuyer-CMRG")
+set.seed(BOOT_SEED)
+n_workers <- max(1L, min(6L, parallelly::availableCores() - 1L))
+future::plan(future::multisession, workers = n_workers)
+
+boot_horizon_raw <- future.apply::future_lapply(
+  X = seq_len(B_BOOT),
+  FUN = run_one_boot_mi,
+  future.seed = TRUE,
+  future.packages = c("dplyr", "tidyr", "purrr", "tibble", "data.table", "mice")
+) |>
+  dplyr::bind_rows()
+
+future::plan(future::sequential)
+
+# ------------------------------------------------------------------
+# 4. Summarize bootstrap SEs & 95% CIs and join onto point estimates
+# ------------------------------------------------------------------
+boot_summary <- boot_horizon_raw |>
+  dplyr::summarise(
+    B_ok         = dplyr::n(),
+    se_surv_imc  = stats::sd(surv_imc),
+    se_surv_icu  = stats::sd(surv_icu),
+    se_risk_imc  = stats::sd(risk_imc),
+    se_risk_icu  = stats::sd(risk_icu),
+    se_rd_risk   = stats::sd(rd_risk),
+    se_log_rr    = stats::sd(log(rr_risk)),
+    rd_lci_pct   = stats::quantile(rd_risk, 0.025, names = FALSE),
+    rd_uci_pct   = stats::quantile(rd_risk, 0.975, names = FALSE),
+    rr_lci_pct   = stats::quantile(rr_risk, 0.025, names = FALSE),
+    rr_uci_pct   = stats::quantile(rr_risk, 0.975, names = FALSE),
+    .by = outcome
+  )
+
+final_horizon_results <- point_horizon_tbl_mice |>
+  dplyr::left_join(boot_summary, by = "outcome") |>
+  dplyr::mutate(
+    rd_lci_norm = rd_risk - 1.96 * se_rd_risk,
+    rd_uci_norm = rd_risk + 1.96 * se_rd_risk,
+    rr_lci_norm = exp(log(rr_risk) - 1.96 * se_log_rr),
+    rr_uci_norm = exp(log(rr_risk) + 1.96 * se_log_rr)
+  )
+
+out_dir <- file.path(project_location, paste0(site, "_project_output"))
+saveRDS(boot_horizon_raw, file.path(out_dir, paste0(site, "_boot_mi_raw.rds")))
+readr::write_csv(final_horizon_results, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))

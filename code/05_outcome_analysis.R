@@ -23,7 +23,10 @@ packages <- c(
                   "yaml",
                   "this.path",
                   "marginaleffects",
-                  "mice"
+                  "mice", 
+                  "future", 
+                  "future.apply", 
+                  "parallelly"
                   )
     install_if_missing <- function(package) {
       if (!require(package, character.only = TRUE)) {
@@ -39,6 +42,8 @@ packages <- c(
 
 ## ----Globally Defined Variables-----------------------------------------------
 MAX_FU = 24*28 # Maximum Amount of Follow-up in Hours at 28 Days
+M_IMP <- 10L #Number of imputed Datasets for the Point Estimate
+M_BOOT <- 2L #Number of imputed dastsets within each boostrap
 
 #' 
 #' 
@@ -365,8 +370,6 @@ prepare_outcome_slices <- function(df, max_fu = MAX_FU, outcomes = outcomes_vect
   list(df_28d = df_28d, df_7d = df_7d, df_48h = df_48h, df_base = df_base)
 }
 
-outcome_dfs <- prepare_outcome_slices(analytic_df)
-
 #'
 ## Compute Discrete Hazard Model with Standardized (i.e., G-computation) causal contrasts
 #We do this Using G-Computation/Standardization
@@ -457,36 +460,6 @@ fit_discrete_hazard_gcomp <- function(
   out
 }
 
-outcome_specs <- tibble::tribble(
-  ~outcome,                   ~horizon_hours,    ~df_name,
-  "death_or_hospice_by_28d",  24L * 28L,         "df_28d",
-  "death_28d",                24L * 28L,         "df_28d",
-  "imv_death_7d",             24L * 7L,          "df_7d",
-  "organ_support_7d",         24L * 7L,          "df_7d",
-  "imv_death_48h",            48L,               "df_48h",
-  "organ_support_48h",        48L,               "df_48h"
-)
-
-# Run to Get Point estimates (Later will Need to Boostrap for Standard Errors)
-point_runs <- purrr::pmap(outcome_specs, function(outcome, horizon_hours, df_name) {
-  fit_df <- outcome_dfs[[df_name]]
-  time_grid <- sort(unique(fit_df$time_block))
-  time_grid <- time_grid[time_grid <= horizon_hours]
-
-  fit_discrete_hazard_gcomp(
-    fit_df = fit_df,
-    outcome = outcome,
-    covars = covariates,
-    time_grid = time_grid,
-    weight_col = "trimmed_block_ipcw",
-    keep_fit=T
-  )
-}) |>
-  rlang::set_names(outcome_specs$outcome)
-
-point_horizon_tbl <- purrr::map_dfr(point_runs, "horizon_summary")
-point_curves_tbl  <- purrr::map_dfr(point_runs, "curves")
-point_fits <- purrr::map(point_runs, "fit")
 
 #Audit the Sample Size for Each Model
 audit_glm_complete_case <- function(fit, raw_df, patient_col = "hospital_block_id", cluster_col = "hospital_block_id") {
@@ -509,7 +482,209 @@ audit_glm_complete_case <- function(fit, raw_df, patient_col = "hospital_block_i
   )
 }
 
-cc_audit <- purrr::imap_dfr(point_fits, function(fit, nm) {
+#This is sthe Specifications for the Pooled Hazard Models Horizon and Outcomes
+outcome_specs <- tibble::tribble(
+  ~outcome,                   ~horizon_hours,    ~df_name,
+  "death_or_hospice_by_28d",  24L * 28L,         "df_28d",
+  "death_28d",                24L * 28L,         "df_28d",
+  "imv_death_7d",             24L * 7L,          "df_7d",
+  "organ_support_7d",         24L * 7L,          "df_7d",
+  "imv_death_48h",            48L,               "df_48h",
+  "organ_support_48h",        48L,               "df_48h"
+)
+
+#'
+##----Primary Approach Using Multiple Imputation with Chained Equations
+#Point Estimates from 10 imputed datasets
+#Boostrapping with Boot MI (~2 imputed datasets which each get a bootstrap replicate)
+# 1. Create m compact per-patient imputed baseline patches
+make_baseline_imputations <- function(
+    df,
+    covars = covariates,
+    id_col = "hospital_block_id",
+    exclude_cols = c("icu_arm", "time_block", "time_block2"),
+    aux_cols = c("triage_outcome", "death_hospice_summary"),
+    m = 10,
+    maxit = 5,
+    seed = 32284
+) {
+  base_covars <- setdiff(unique(covars), c(exclude_cols, id_col))
+
+  # 1 row per hospital_block_id so clones share identical baseline values
+base_df <- df |>
+  dplyr::mutate(
+    death_hospice_summary = as.integer(any(death_or_hospice_by_28d == 1L, na.rm = TRUE)),
+    .by = 'hospital_block_id'
+  ) |>
+  dplyr::arrange(.data[[id_col]], time_block) |>
+  dplyr::distinct(.data[[id_col]], .keep_all = TRUE) |>
+  dplyr::select(dplyr::all_of(c(id_col, base_covars, aux_cols))) |>
+  dplyr::mutate(dplyr::across(dplyr::where(is.character), as.factor))
+
+  na_counts <- colSums(is.na(base_df[base_covars]))
+  vars_with_na <- names(na_counts[na_counts > 0])
+
+  if (length(vars_with_na) == 0L) {
+    message("No missing values in baseline covariates.")
+    return(list(vars_with_na = character(0), patches = list(NULL)))
+  }
+
+  message(
+    "Running mice (m = ", m, ") for ", length(vars_with_na),
+    " baseline covariate(s) on ", nrow(base_df), " unique ", id_col, " rows: ",
+    paste(vars_with_na, collapse = ", ")
+  )
+
+imp_input <- base_df |> dplyr::select(dplyr::all_of(c(base_covars, aux_cols)))
+meth <- mice::make.method(imp_input)
+meth[aux_cols] <- ""   # use auxillary columns as predictors only; never impute them
+pred <- mice::make.predictorMatrix(imp_input)
+
+  imp <- mice::mice(
+    imp_input,
+    m = m,
+    maxit = maxit,
+    predictorMatrix = pred,
+    seed = seed,
+    printFlag = FALSE
+  )
+
+  patches <- purrr::map(seq_len(m), function(k) {
+    mice::complete(imp, action = k) |>
+      dplyr::mutate(!!id_col := base_df[[id_col]], .before = 1) |>
+      dplyr::select(dplyr::all_of(c(id_col, vars_with_na)))
+  })
+
+  list(vars_with_na = vars_with_na, patches = patches)
+}
+
+# Helper to apply one patch to analytic_df
+apply_baseline_patch <- function(df, patch, vars_with_na, id_col = "hospital_block_id") {
+  if (is.null(patch) || length(vars_with_na) == 0L) return(df)
+  df |>
+    dplyr::select(-dplyr::all_of(vars_with_na)) |>
+    dplyr::left_join(patch, by = id_col)
+}
+
+# 2. Run multiple imputation on unique patients
+mi_obj <- make_baseline_imputations(
+  analytic_df,
+  covars = covariates,
+  id_col = "hospital_block_id",
+  m = M_IMP,
+  maxit = 5,
+  seed = 32284
+)
+
+# 3. Fit discrete-hazard g-computation on each completed dataset
+mi_runs <- purrr::imap(mi_obj$patches, function(patch, k) {
+  df_k <- apply_baseline_patch(
+    analytic_df,
+    patch = patch,
+    vars_with_na = mi_obj$vars_with_na,
+    id_col = "hospital_block_id"
+  )
+
+  outcome_dfs_k <- prepare_outcome_slices(df_k)
+
+  runs_k <- purrr::pmap(outcome_specs, function(outcome, horizon_hours, df_name) {
+    fit_df <- outcome_dfs_k[[df_name]]
+    time_grid <- sort(unique(fit_df$time_block))
+    time_grid <- time_grid[time_grid <= horizon_hours]
+
+    fit_discrete_hazard_gcomp(
+      fit_df = fit_df,
+      outcome = outcome,
+      covars = covariates,
+      time_grid = time_grid,
+      weight_col = "trimmed_block_ipcw",
+      keep_fit = (k == 1L) # keep fits only from imp 1 for cc_audit
+    )
+  }) |>
+    rlang::set_names(outcome_specs$outcome)
+
+  list(
+    horizon = purrr::map_dfr(runs_k, "horizon_summary") |> dplyr::mutate(.imp = k, .before = 1),
+    curves  = purrr::map_dfr(runs_k, "curves") |> dplyr::mutate(.imp = k, .before = 1),
+    fits    = if (k == 1L) purrr::map(runs_k, "fit") else NULL,
+    dfs     = if (k == 1L) outcome_dfs_k else NULL
+  )
+})
+
+# 4. Pool point estimates across the m imputations
+point_horizon_raw <- purrr::map_dfr(mi_runs, "horizon")
+point_curves_raw  <- purrr::map_dfr(mi_runs, "curves")
+
+point_horizon_tbl_mice <- point_horizon_raw |>
+  dplyr::summarise(
+    m_imp = dplyr::n(),
+    horizon_time_block = dplyr::first(horizon_time_block),
+    surv_imc = mean(surv_imc),
+    surv_icu = mean(surv_icu),
+    risk_imc = mean(risk_imc),
+    risk_icu = mean(risk_icu),
+    rd_risk  = mean(rd_risk),
+    rr_risk  = mean(risk_icu) / mean(risk_imc), # consistent with pooled risks
+    .by = outcome
+  )
+
+point_curves_tbl_mice <- point_curves_raw |>
+  dplyr::summarise(
+    surv_imc = mean(surv_imc),
+    surv_icu = mean(surv_icu),
+    risk_imc = mean(risk_imc),
+    risk_icu = mean(risk_icu),
+    rd_risk  = mean(rd_risk),
+    rr_risk  = mean(risk_icu) / mean(risk_imc),
+    .by = c(outcome, time_block)
+  )
+
+# Audit complete-case retention on imputation 1 (should be 0 dropped)
+cc_audit_after_mice <- purrr::imap_dfr(mi_runs[[1]]$fits, function(fit, nm) {
+  df_name <- outcome_specs$df_name[match(nm, outcome_specs$outcome)]
+  audit_glm_complete_case(
+    fit = fit,
+    raw_df = mi_runs[[1]]$dfs[[df_name]],
+    patient_col = "hospital_block_id",
+    cluster_col = "hospital_block_id"
+  ) |>
+    dplyr::mutate(outcome = nm, .before = 1)
+})
+
+write_csv(point_horizon_tbl_mice, paste0(project_location, site, '_project_output/', site, '_point_horizon_tbl_mice.csv'))
+write_csv(point_curves_tbl_mice, paste0(project_location, site, '_project_output/', site, '_point_curves_tbl_mice.csv'))
+write_csv(cc_audit_after_mice, paste0(project_location, '/', site, '_project_output/complete_case_audit_mice.csv'))
+
+
+#'
+##----SENSITIVITY APPROACH-Commplete Cases_____________________________________
+
+# Run to Get Point estimates (Later will Need to Boostrap for Standard Errors)
+outcome_dfs <- prepare_outcome_slices(analytic_df)
+point_runs <- purrr::pmap(outcome_specs, function(outcome, horizon_hours, df_name) {
+  fit_df <- outcome_dfs[[df_name]]
+  time_grid <- sort(unique(fit_df$time_block))
+  time_grid <- time_grid[time_grid <= horizon_hours]
+
+  fit_discrete_hazard_gcomp(
+    fit_df = fit_df,
+    outcome = outcome,
+    covars = covariates,
+    time_grid = time_grid,
+    weight_col = "trimmed_block_ipcw",
+    keep_fit=T
+  )
+}) |>
+  rlang::set_names(outcome_specs$outcome)
+
+point_horizon_tbl_comp_case <- purrr::map_dfr(point_runs, "horizon_summary")
+point_curves_tbl_comp_case  <- purrr::map_dfr(point_runs, "curves")
+point_fits_comp_case <- purrr::map(point_runs, "fit")
+
+write_csv(point_horizon_tbl_comp_case, paste0(project_location, site, '_project_output/', site, '_point_horizon_tbl_comp_case.csv'))
+write_csv(point_curves_tbl_comp_case, paste0(project_location, site, '_project_output/', site, '_point_curves_tbl_comp_case.csv'))
+
+cc_audit_complete_cases <- purrr::imap_dfr(point_fits_comp_case, function(fit, nm) {
   df_name <- outcome_specs$df_name[match(nm, outcome_specs$outcome)]
   audit_glm_complete_case(
     fit = fit,
@@ -521,341 +696,5 @@ cc_audit <- purrr::imap_dfr(point_fits, function(fit, nm) {
 })
 
 
-
-outcome_formula <- stats::reformulate(
-  termlabels = covariates,
-  response = "death_or_hospice_by_28d" #This is at the Block Level, those discharged alive and not to hospice before day 28 are assumed alive at day 28 and get 0 (never have event)
-)
-
-#Run Each Model
-message("Outcome model training started at ", format(Sys.time(), "%H:%M:%S"))
-timing <- system.time({
-  outcome_fit <- glm(
-    formula = outcome_formula,
-    data = analytic_df,
-    weights = analytic_df$trimmed_block_ipcw,
-    family = binomial(link = "logit"), 
-    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
-  )
-})
-message(sprintf("Outcome model training finished in %.2f minutes.", timing[["elapsed"]] / 60))
-
-
-#Predict the probability of death/hospice for a given clone during a given period
-#Do wee need to do this Using G-Computation (marginalization)?
-# See: Noah Greifer: https://ngreifer.github.io/WeightIt/articles/estimating-effects.html
-# Use avg_comparisons from marginaleffects packagep <- predictions
-# Justification for Using Fixed Weights with SuperLeaner and then bootstrap: PMID28219110
-
-
-#Need a Grid of Baseline Variables for ICU arm1 and ICU arm0 across every time_block and time_block2...
-baseline_df <- analytic_df |>
-  filter(time_block == min(time_block)) |>
-  distinct(hospital_block_id, .keep_all = TRUE) |>
-  select(all_of(c(covariates, 'hospital_block_id', 'trimmed_block_ipcw'))) 
-
-
-gcomp_grid <- datagrid(
-  newdata = baseline_df,
-  icu_arm = c(0, 1),
-  time_block = sort(unique(analytic_df$time_block)),
-  time_block2 = NaN,
-  grid_type = "counterfactual"
-) |>
-  mutate(time_block2 = time_block^2)
-
-  # 3. Predict conditional hazards h_i(t) using marginaleffects::predictions()
-# (vcov = FALSE speeds up computation; use a cluster bootstrap for valid CIs)
-hazard_preds <- predictions(
-  outcome_fit,
-  newdata = gcomp_grid,
-  type = "response",
-  vcov = FALSE
-)
-
-# 4. Compute individual survival S_i(t), then average cumulative risk across baseline patients
-cum_risk <- hazard_preds |>
-    arrange(hospital_block_id, icu_arm, time_block) |>
-    mutate(
-      surv_i = cumprod(1 - estimate),
-      risk_i = 1 - surv_i,
-      .by = c(hospital_block_id, icu_arm)
-    ) |>
-    summarise(
-      risk = mean(risk_i, na.rm = TRUE), #Does this have to be a weighted mean?
-      surv = mean(surv_i, na.rm = TRUE),
-      .by = c(icu_arm, time_block)
-    )
-
-  cum_risk_weighted <- hazard_preds |>
-    arrange(hospital_block_id, icu_arm, time_block) |>
-    mutate(
-      surv_i = cumprod(1 - estimate),
-      risk_i = 1 - surv_i,
-      .by = c(hospital_block_id, icu_arm)
-    ) |>
-    summarise(
-      risk = weighted.mean(risk_i, na.rm = TRUE, w=trimmed_block_ipcw), #Does this have to be a weighted mean?
-      surv = weighted.mean(surv_i, na.rm = TRUE, w=trimmed_block_ipcw),
-      .by = c(icu_arm, time_block)
-    )
-
-    'standardized_contrast <- function(fit, data, clone_var = "clone") {
-  dE <- data; dN <- data
-  dE[[clone_var]] <- factor("E", levels = levels(data[[clone_var]]))
-  dN[[clone_var]] <- factor("N", levels = levels(data[[clone_var]]))
-  pred_E <- predict(fit, newdata = dE, type = "response")
-  pred_N <- predict(fit, newdata = dN, type = "response")
-  c(E = weighted.mean(pred_E, w = data$IPCW, na.rm = TRUE),
-    N = weighted.mean(pred_N, w = data$IPCW, na.rm = TRUE))
-}'
-
-# 5. Get end-of-follow-up risk difference (Arm 1 vs Arm 0)
-final_risk <- cum_risk_weighted |>
-  filter(time_block == max(time_block))
-
-risk_0 <- final_risk$risk[final_risk$icu_arm == 0]
-risk_1 <- final_risk$risk[final_risk$icu_arm == 1]
-
-risk_diff <- risk_1 - risk_0
-rr <- risk_1 / risk_0
-
-print(risk_diff)
-print(rr)
-
-# Clean summary table of the contrast
-contrast_summary <- data.frame(
-  time_block = max(final_risk$time_block, na.rm = TRUE),
-  risk_arm_1 = risk_1,
-  risk_arm_0 = risk_0,
-  risk_diff = risk_diff,
-  risk_ratio = rr
-)
-
-
 write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
-write_csv(contrast_summary, paste0(project_location, '/', site, '_project_output/contrast_summary.csv'))
-
-
-#Estimate the overall probability of death/hospice during a given period and the overall probability of discharge (alive) during the given period
-cum_incidence_tab <- analytic_df %>%
-  dplyr::group_by(icu_arm, time_block) %>%
-  dplyr::summarise(
-    # Overall prob of death/hospice
-    block_prob_death_hospice =
-      sum(trimmed_block_ipcw * p_hat, na.rm=T) / sum(trimmed_block_ipcw, na.rm=T),
-    # Overall prob of discharge (alive); NOTE: this is simply a proportion because we don't know the individual's prob. of alive discharge at 
-    # any given period (our glm is binary)
-    block_prob_live_discharge =
-      sum(trimmed_block_ipcw * live_discharge, na.rm=T) / sum(trimmed_block_ipcw, na.rm=T),
-    .groups = "drop"
-  ) %>%
-  dplyr::arrange(icu_arm, time_block)
-
-#Estimate the probability of still being alive and hospitalized through a given period
-cum_incidence_tab <- cum_incidence_tab %>% 
-  dplyr::group_by(icu_arm) %>%
-  dplyr::arrange(time_block, .by_group = TRUE) %>%
-  dplyr::mutate(
-    block_prob_remain_in_last_riskset = 1 - block_prob_death_hospice - block_prob_live_discharge, 
-    block_prob_remain_thru_current_riskset = dplyr::lag(cumprod(block_prob_remain_in_last_riskset), default = 1) 
-  ) %>%
-  dplyr::ungroup() 
-
-#Estimate cumulative incidence throughout study follow-up
-cum_incidence_tab <- cum_incidence_tab %>% 
-  dplyr::group_by(icu_arm) %>%   
-  dplyr::arrange(time_block, .by_group = TRUE) %>%
-  dplyr::mutate(
-    incidence = block_prob_remain_thru_current_riskset * block_prob_death_hospice * 100,
-    cum_incidence = round(cumsum(incidence), 6) 
-  ) %>%
-  dplyr::ungroup() 
-  
-#Pull cumulative incidence at day 28
-cum_incidence_day28 <- cum_incidence_tab %>%
-  dplyr::filter(time_block == 672) %>%
-  dplyr::select(icu_arm, cum_incidence)
-
-## ----Prepare bootstrapping for confidence interval----------------------------
-
-#Random seed and repetition count
-set.seed(3953)
-B <- 500
-
-#Modularize the bootstrapped reptitions
-estimate_day28 <- function(analytic_df) {
-  
-  outcome_fit <- glm(
-    formula = outcome_formula,
-    data = analytic_df,
-    weights = trimmed_block_ipcw,
-    family = binomial(link = "logit"),
-    na.action = na.exclude #Complete Case Outcome Model as Primary Approach
-
-  )
-  
-  #Predict the probability of death/hospice for a given clone during a given period
-  analytic_df$p_hat <- predict(
-    outcome_fit,
-    newdata = analytic_df,
-    type = "response"
-  )
-  
-  #Estimate the overall probability of death/hospice during a given period
-  cum_incidence_tab <- analytic_df %>% 
-    dplyr::group_by(icu_arm, time_block) %>% 
-    dplyr::summarise(
-      block_prob_death_hospice = (sum(trimmed_block_ipcw * p_hat, na.rm=T) / sum(trimmed_block_ipcw, na.rm=T)),
-      .groups = "drop"
-    ) %>% 
-    dplyr::arrange(icu_arm, time_block)
-  
-  #Estimate the probability of death/hospice and discharge alive during each period
-  cum_incidence_tab <- analytic_df %>%
-    dplyr::group_by(icu_arm, time_block) %>%
-    dplyr::summarise(
-      block_prob_death_hospice =
-        sum(trimmed_block_ipcw * p_hat, na.rm=T) / sum(trimmed_block_ipcw, na.rm=T),
-      
-      block_prob_live_discharge =
-        sum(trimmed_block_ipcw * live_discharge, na.rm=T) / sum(trimmed_block_ipcw, na.rm=T),
-      
-      .groups = "drop"
-    ) %>%
-    dplyr::arrange(icu_arm, time_block)
-  
-  #Estimate the probability of still being alive and hospitalized through a given period
-  cum_incidence_tab <- cum_incidence_tab %>% 
-    dplyr::group_by(icu_arm) %>%
-    dplyr::arrange(time_block, .by_group = TRUE) %>%
-    dplyr::mutate(
-      block_prob_remain_in_last_riskset =
-        1 - block_prob_death_hospice - block_prob_live_discharge,
-      
-      block_prob_remain_thru_current_riskset =
-        dplyr::lag(
-          cumprod(block_prob_remain_in_last_riskset),
-          default = 1
-        )
-    ) %>%
-    dplyr::ungroup()
-  
-  #Estimate cumulative incidence throughout study follow-up
-  cum_incidence_tab <- cum_incidence_tab %>% 
-    dplyr::group_by(icu_arm) %>%   
-    dplyr::arrange(time_block, .by_group = TRUE) %>%
-    dplyr::mutate(
-      incidence =
-        block_prob_remain_thru_current_riskset *
-        block_prob_death_hospice * 100,
-      
-      cum_incidence = round(cumsum(incidence), 6)
-    ) %>%
-    dplyr::ungroup()
-  
-  #Pull cumulative incidence at day 28
-  cum_incidence_day28 <- cum_incidence_tab %>%
-    dplyr::filter(time_block == 672) %>%
-    dplyr::select(icu_arm, cum_incidence)
-  
-  return(cum_incidence_day28)
-}
-
-#Create a copy of the source
-analytic_df_boot <- analytic_df
-
-rows_by_id <- split(
-  seq_len(nrow(analytic_df_boot)),
-  analytic_df_boot$hospital_block_id
-)
-
-
-#Get the unique encounter IDs
-ids <- names(rows_by_id)
-
-#Create an empty results table
-boot_results <- data.frame(
-  repetition = seq_len(B),
-  imc_cum_incidence_pct = NA_real_,
-  icu_cum_incidence_pct = NA_real_,
-  rd_pct = NA_real_
-)
-
-## ----Bootstrapping for confidence interval------------------------------------
-
-message(
-  "Bootstrap started at ",
-  format(Sys.time(), "%H:%M:%S"),
-  " for ", B, " samples"
-)
-
-timing <- system.time({
-  # A while loop that automatically skips a failed glm refit with a time limit of 
-  # 70 hours (exits loop and then save results in case session terminates while the 
-  # loop is still running [though it shouldnt take this long?])
-  b <- 0L
-  deadline <- Sys.time() + 70 * 3600
-  
-  while (b < B && Sys.time() < deadline) {
-    b <- b + 1L
-    
-    message("Bootstrap ", b, " of ", B)
-    
-    # Sample patients with replacement
-    sampled_ids <- sample(
-      ids,
-      size = length(ids),
-      replace = TRUE
-    )
-    
-    # Get their row numbers
-    sampled_rows <- unlist(
-      rows_by_id[sampled_ids],
-      use.names = FALSE
-    )
-    
-    # Create this bootstrap dataset
-    boot_df <- analytic_df_boot[sampled_rows, , drop = FALSE]
-    
-    # Refit and calculate cumulative incidence using your code
-    result <- try(estimate_day28(boot_df), silent = TRUE)
-    if (inherits(result, "try-error")) {
-      message("Skipping failed bootstrap ", b)
-      next
-    }
-    
-    # Store each arm's 28-day risk
-    boot_results$imc_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 0]
-    
-    boot_results$icu_cum_incidence_pct[b] <- result$cum_incidence[result$icu_arm == 1]
-   
-    # Store ICU minus IMC risk difference
-    boot_results$rd_pct[b] <-
-      boot_results$icu_cum_incidence_pct[b] - boot_results$imc_cum_incidence_pct[b]
-  }
-})
-
-message(sprintf(
-  "Bootstrap finished in %.2f minutes.",
-  timing[["elapsed"]] / 60
-))
-
-#Show all bootstrap estimates
-print(boot_results)
-
-write_csv(
-  boot_results,
-  paste0(project_location, '/', site, "_project_output/outcome_bootstrap_results.csv"))
-
-#Bootstrap risk CI 95%  
-sapply(
-  boot_results[c(
-    "imc_cum_incidence_pct",
-    "icu_cum_incidence_pct",
-    "rd_pct"
-  )],
-  quantile,
-  probs = c(0.025, 0.975),
-  na.rm = TRUE
-)
+write_csv(cc_audit_complete_cases, paste0(project_location, '/', site, '_project_output/complete_case_audit.csv'))
