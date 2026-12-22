@@ -2,7 +2,7 @@
 ### Boostrapped Standard Errors and Confidence Intervals
 #------------------------------------------------------------------
 
-B_BOOT <- 10L      # Increase to 500L for final manuscript CIs
+B_BOOT <- 5L      # Increase to 500L for final manuscript CIs
 M_BOOT <- 1L        # Imputations per bootstrap replicate
 BOOT_SEED <- 32284L
 
@@ -12,7 +12,6 @@ BOOT_SEED <- 32284L
 exclude_cols <- c("icu_arm", "time_block", "time_block2")
 aux_cols <- c("triage_outcome", "death_hospice_summary")
 base_covars <- setdiff(unique(covariates), c(exclude_cols, "hospital_block_id"))
-obs_covars <- setdiff(base_covars, mi_obj$vars_with_na)
 
 # 1 row per hospital_block_id with ONLY baseline covariates + aux_cols
 base_1row <- analytic_df |>
@@ -24,6 +23,10 @@ base_1row <- analytic_df |>
   dplyr::distinct(hospital_block_id, .keep_all = TRUE) |>
   dplyr::select(dplyr::all_of(c("hospital_block_id", base_covars, aux_cols))) |>
   dplyr::mutate(dplyr::across(dplyr::where(is.character), as.factor))
+
+na_counts <- colSums(is.na(base_1row[base_covars]))
+vars_with_na <- names(na_counts[na_counts > 0])
+obs_covars <- setdiff(base_covars, vars_with_na)
 
 # Precompute predictor matrix and method vector ONCE for mice
 imp_template <- base_1row |> dplyr::select(dplyr::all_of(c(base_covars, aux_cols)))
@@ -58,7 +61,6 @@ time_grids <- list(
 all_ids <- unique(base_1row$hospital_block_id)
 n_clusters <- length(all_ids)
 rhs_fml <- paste(unique(covariates), collapse = " + ")
-vars_with_na <- mi_obj$vars_with_na
 
 # Fast g-comp helper that groups by boot_id (safe for duplicate sampled clusters)
 # Drop-in replacement for fit_dh_gcomp_boot()
@@ -125,6 +127,8 @@ log_file <- file.path(log_dir, "boot_progress.log")
 unlink(log_file)
 
 run_one_boot_mi <- function(b) {
+    cat(sprintf("[%s] started boot %d\n", Sys.time(), b),
+      file = log_file, append = TRUE)
   # Cluster bootstrap with unique boot_id per draw
   draw_idx <- sample.int(n_clusters, size = n_clusters, replace = TRUE)
   id_map <- data.table::data.table(
@@ -189,7 +193,8 @@ run_one_boot_mi <- function(b) {
 
   # Inside run_one_boot_mi(b), right before returning:
   cat(sprintf("[%s] finished boot %d\n", Sys.time(), b),
-  file = log_file, append = TRUE)
+      file = log_file, append = TRUE)
+  out
 }
 
 # ------------------------------------------------------------------
