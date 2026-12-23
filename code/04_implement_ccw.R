@@ -939,23 +939,22 @@ Sys.setenv(
 RNGkind("L'Ecuyer-CMRG")
 seed <- 32284
 set.seed(seed)
-# 1. Cap workers to avoid heavy RAM/CPU thrashing on large core counts
 
-on.exit(future::plan(future::sequential), add = TRUE)
+# Set Up Parallel Processing
+max_workers <- as.integer(Sys.getenv("MAX_WORKERS", "6"))
+available <- parallelly::availableCores()
+n_workers <- min(max_workers, max(1L, available - 1L))
 
-slurm_cpus <- suppressWarnings(as.integer(Sys.getenv("SLURM_CPUS_PER_TASK")))
-detected_cores <- if (!is.na(slurm_cpus) && slurm_cpus > 0L) {
-  slurm_cpus
+if (available <= 1L) {
+  future::plan(future::sequential)
+  n_workers <- 1L
 } else {
-  parallelly::availableCores()
+  future::plan(future::multisession, workers = n_workers)
 }
 
-n_workers <- max(1L, min(6L, detected_cores - 1L))
-future::plan(future::multisession, workers = n_workers)
-
 message(sprintf(
-  "detected_cores=%d | SLURM_CPUS_PER_TASK='%s' | n_workers=%d | nbrOfWorkers=%d",
-  detected_cores, Sys.getenv("SLURM_CPUS_PER_TASK"), n_workers, future::nbrOfWorkers()
+  "available_cores=%d | n_workers=%d | nbrOfWorkers=%d",
+  available, n_workers, future::nbrOfWorkers()
 ))
 
 # 2. Explicit 5-fold stratified CV (add cluster_ids if patient-repeated rows exist)

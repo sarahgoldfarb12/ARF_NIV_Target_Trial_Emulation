@@ -751,15 +751,18 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
   t_eff <- beta_t1 * time_grid + beta_t2 * (time_grid^2)
 
   # Accumulate survival in two length-N vectors (no crossing/grid allocation)
+  n_t <- length(t_eff)
+  surv_imc <- numeric(n_t)
+  surv_icu <- numeric(n_t)
   s0 <- rep(1, length(eta0))
   s1 <- rep(1, length(eta0))
   for (tj in t_eff) {
     s0 <- s0 * (1 - stats::plogis(eta0 + tj))
     s1 <- s1 * (1 - stats::plogis(eta0 + beta_arm + tj))
+    surv_imc[j] <- mean(s0, na.rm = TRUE)
+    surv_icu[j] <- mean(s1, na.rm = TRUE)
   }
 
-  surv_imc <- mean(s0, na.rm = TRUE)
-  surv_icu <- mean(s1, na.rm = TRUE)
   risk_imc <- 1 - surv_imc
   risk_icu <- 1 - surv_icu
 
@@ -771,7 +774,7 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
     risk_imc = risk_imc,
     risk_icu = risk_icu,
     rd_risk  = risk_icu - risk_imc,
-    rr_risk  = risk_icu / risk_imc
+    rr_risk  = dplyr::if_else(risk_imc > 0, risk_icu / risk_imc, NA_real_)
   )
 }
 
@@ -851,13 +854,18 @@ run_one_boot_mi <- function(b) {
       risk_imc = mean(risk_imc),
       risk_icu = mean(risk_icu),
       rd_risk  = mean(rd_risk),
-      rr_risk  = mean(risk_icu) / mean(risk_imc),
-      .by = outcome
+      rr_risk  = dplyr::if_else(mean(risk_imc) > 0, mean(risk_icu) / mean(risk_imc), NA_real_),
+      .by = c(outcome, time_block)
     )
 
   # Inside run_one_boot_mi(b), right before returning:
   cat(sprintf("[%s] finished boot %d\n", Sys.time(), b),
       file = log_file, append = TRUE)
+
+  if (b == B_BOOT) {
+  cat(sprintf("[%s] bootstrapping is finished\n", Sys.time()),
+      file = log_file, append = TRUE)
+}
   out
 }
 
@@ -866,7 +874,27 @@ run_one_boot_mi <- function(b) {
 # ------------------------------------------------------------------
 RNGkind("L'Ecuyer-CMRG")
 set.seed(BOOT_SEED)
-n_workers <- max(1L, min(6L, parallelly::availableCores() - 1L))
+RNGkind("L'Ecuyer-CMRG")
+seed <- 32284
+set.seed(seed)
+
+# Set Up Parallel Processing
+max_workers <- as.integer(Sys.getenv("MAX_WORKERS", "6"))
+available <- parallelly::availableCores()
+n_workers <- min(max_workers, max(1L, available - 1L))
+
+if (available <= 1L) {
+  future::plan(future::sequential)
+  n_workers <- 1L
+} else {
+  parallel_plan <- future::plan(future::multisession, workers = n_workers)
+}
+
+message(sprintf(
+  "available_cores=%d | n_workers=%d | nbrOfWorkers=%d",
+  available, n_workers, future::nbrOfWorkers()
+))
+
 Sys.setenv(
   OPENBLAS_NUM_THREADS = "1",
   OMP_NUM_THREADS = "1",
@@ -882,39 +910,46 @@ boot_horizon_raw <- future.apply::future_lapply(
 ) |>
   dplyr::bind_rows()
 
-future::plan(future::sequential)
-
 # ------------------------------------------------------------------
 # 4. Summarize bootstrap SEs & 95% CIs and join onto point estimates
 # ------------------------------------------------------------------
-boot_summary <- boot_horizon_raw |>
+boot_summary_curves <- boot_horizon_raw |>
   dplyr::summarise(
-    B_ok         = dplyr::n(),
-    se_surv_imc  = stats::sd(surv_imc),
-    se_surv_icu  = stats::sd(surv_icu),
-    se_risk_imc  = stats::sd(risk_imc),
-    se_risk_icu  = stats::sd(risk_icu),
-    se_rd_risk   = stats::sd(rd_risk),
-    se_log_rr    = stats::sd(log(rr_risk)),
-    rd_lci_pct   = stats::quantile(rd_risk, 0.025, names = FALSE),
-    rd_uci_pct   = stats::quantile(rd_risk, 0.975, names = FALSE),
-    rr_lci_pct   = stats::quantile(rr_risk, 0.025, names = FALSE),
-    rr_uci_pct   = stats::quantile(rr_risk, 0.975, names = FALSE),
-    .by = outcome
+    B_ok              = dplyr::n(),
+    se_surv_imc       = stats::sd(surv_imc),
+    se_surv_icu       = stats::sd(surv_icu),
+    se_risk_imc       = stats::sd(risk_imc),
+    se_risk_icu       = stats::sd(risk_icu),
+    se_rd_risk        = stats::sd(rd_risk),
+    se_log_rr         = stats::sd(log(rr_risk[is.finite(rr_risk) & rr_risk > 0]), na.rm = TRUE),
+    surv_imc_lci_pct  = stats::quantile(surv_imc, 0.025, names = FALSE),
+    surv_imc_uci_pct  = stats::quantile(surv_imc, 0.975, names = FALSE),
+    surv_icu_lci_pct  = stats::quantile(surv_icu, 0.025, names = FALSE),
+    surv_icu_uci_pct  = stats::quantile(surv_icu, 0.975, names = FALSE),
+    risk_imc_lci_pct  = stats::quantile(risk_imc, 0.025, names = FALSE),
+    risk_imc_uci_pct  = stats::quantile(risk_imc, 0.975, names = FALSE),
+    risk_icu_lci_pct  = stats::quantile(risk_icu, 0.025, names = FALSE),
+    risk_icu_uci_pct  = stats::quantile(risk_icu, 0.975, names = FALSE),
+    rd_lci_pct        = stats::quantile(rd_risk, 0.025, names = FALSE),
+    rd_uci_pct        = stats::quantile(rd_risk, 0.975, names = FALSE),
+    rr_lci_pct        = stats::quantile(rr_risk, 0.025, na.rm = TRUE, names = FALSE),
+    rr_uci_pct        = stats::quantile(rr_risk, 0.975, na.rm = TRUE, names = FALSE),
+    .by = c(outcome, time_block)
   )
 
-final_horizon_results <- point_horizon_tbl_mice |>
-  dplyr::left_join(boot_summary, by = "outcome") |>
-  dplyr::mutate(
-    rd_lci_norm = rd_risk - 1.96 * se_rd_risk,
-    rd_uci_norm = rd_risk + 1.96 * se_rd_risk,
-    rr_lci_norm = exp(log(rr_risk) - 1.96 * se_log_rr),
-    rr_uci_norm = exp(log(rr_risk) + 1.96 * se_log_rr)
-  )
+boot_summary <- boot_summary_surves |>
+  filter(time_block=='')
+
+final_time_block_risks <- point_curves_tbl_mice |>
+  dplyr::left_join(boot_summary_curves, by = c("outcome", "time_block")) 
 
 out_dir <- file.path(project_location, paste0(site, "_project_output"))
 saveRDS(boot_horizon_raw, file.path(out_dir, paste0(site, "_boot_mi_raw.rds")))
-readr::write_csv(final_horizon_results, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))
+readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final_curves_boot_mi.csv")))
+
+#Now Just for Maximum Time Block
+final_horizon_boot_mi = final_time_block_risks |> filter(time_block==max(time_block))
+readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))
 
 #Turn Data Table Threads Back to Default
 data.table::setDTthreads(0L)
@@ -959,5 +994,110 @@ cc_audit_complete_cases <- purrr::imap_dfr(point_fits_comp_case, function(fit, n
 })
 
 
-write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
 write_csv(cc_audit_complete_cases, paste0(project_location, '/', site, '_project_output/complete_case_audit.csv'))
+
+# ---- Bootstrap complete-case sensitivity analysis ---------------------------
+
+patient_col <- "hospital_block_id"
+
+# Sample patient clusters with replacement. Give each draw a new ID so repeated
+# draws of the same original patient remain distinct in the bootstrap sample.
+resample_clusters <- function(df, patient_col) {
+  ids <- unique(df[[patient_col]])
+  sampled_ids <- sample(ids, size = length(ids), replace = TRUE)
+
+  purrr::map2_dfr(sampled_ids, seq_along(sampled_ids), function(id, draw) {
+    out <- df[df[[patient_col]] == id, , drop = FALSE]
+    out[[patient_col]] <- paste0("boot_", draw)
+    out
+  })
+}
+
+run_cc_bootstrap <- function(b) {
+  tryCatch({
+    boot_df <- resample_clusters(analytic_df, patient_col)
+    boot_outcome_dfs <- prepare_outcome_slices(boot_df)
+
+    purrr::pmap_dfr(
+      outcome_specs,
+      function(outcome, horizon_hours, df_name) {
+        fit_df <- boot_outcome_dfs[[df_name]]
+        time_grid <- sort(unique(fit_df$time_block))
+        time_grid <- time_grid[time_grid <= horizon_hours]
+
+        result <- fit_discrete_hazard_gcomp(
+          fit_df = fit_df,
+          outcome = outcome,
+          covars = covariates,
+          time_grid = time_grid,
+          weight_col = "trimmed_block_ipcw",
+          keep_fit = FALSE
+        )
+
+        result$horizon_summary
+      }
+    ) |>
+      dplyr::mutate(boot = b, .before = 1)
+  }, error = function(e) {
+    message(sprintf(
+      "Complete-case bootstrap replicate %d failed: %s",
+      b, conditionMessage(e)
+    ))
+    NULL
+  })
+}
+
+# Use the parallel plan you configured earlier. Do not reset it to sequential
+# until future_lapply() has returned.
+boot_cc_list <- future.apply::future_lapply(
+  X = seq_len(B_BOOT),
+  FUN = run_cc_bootstrap,
+  future.seed = TRUE
+)
+
+boot_cc_results <- dplyr::bind_rows(boot_cc_list)
+
+future::plan(future::sequential)
+
+boot_cc_ci <- boot_cc_results |>
+  dplyr::group_by(outcome) |>
+  dplyr::summarise(
+    B_ok = dplyr::n_distinct(boot),
+    surv_imc_lci = quantile(surv_imc, 0.025, na.rm = TRUE),
+    surv_imc_uci = quantile(surv_imc, 0.975, na.rm = TRUE),
+    surv_icu_lci = quantile(surv_icu, 0.025, na.rm = TRUE),
+    surv_icu_uci = quantile(surv_icu, 0.975, na.rm = TRUE),
+    risk_imc_lci = quantile(risk_imc, 0.025, na.rm = TRUE),
+    risk_imc_uci = quantile(risk_imc, 0.975, na.rm = TRUE),
+    risk_icu_lci = quantile(risk_icu, 0.025, na.rm = TRUE),
+    risk_icu_uci = quantile(risk_icu, 0.975, na.rm = TRUE),
+    rd_risk_lci = quantile(rd_risk, 0.025, na.rm = TRUE),
+    rd_risk_uci = quantile(rd_risk, 0.975, na.rm = TRUE),
+    rr_risk_lci = quantile(rr_risk, 0.025, na.rm = TRUE),
+    rr_risk_uci = quantile(rr_risk, 0.975, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+final_cc_horizon <- point_horizon_tbl_comp_case |>
+  dplyr::left_join(boot_cc_ci, by = "outcome")
+
+out_dir <- file.path(project_location, paste0(site, "_project_output"))
+readr::write_csv(
+  boot_cc_results,
+  file.path(out_dir, "boot_ci_results_complete_case.csv")
+)
+readr::write_csv(
+  final_cc_horizon,
+  file.path(out_dir, paste0(site, "_complete_case_horizon_boot_ci.csv"))
+)
+
+#SAVE ANALYTIC DATSET
+write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv'))
+
+future::plan(future::sequential)
+
+
+
+
+
+
