@@ -756,12 +756,14 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
   surv_icu <- numeric(n_t)
   s0 <- rep(1, length(eta0))
   s1 <- rep(1, length(eta0))
-  for (tj in t_eff) {
+  for (j in seq_along(t_eff)) {
+    tj <- t_eff[j]
+
     s0 <- s0 * (1 - stats::plogis(eta0 + tj))
     s1 <- s1 * (1 - stats::plogis(eta0 + beta_arm + tj))
     surv_imc[j] <- mean(s0, na.rm = TRUE)
     surv_icu[j] <- mean(s1, na.rm = TRUE)
-  }
+}
 
   risk_imc <- 1 - surv_imc
   risk_icu <- 1 - surv_icu
