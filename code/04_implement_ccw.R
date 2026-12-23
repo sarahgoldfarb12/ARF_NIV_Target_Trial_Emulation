@@ -928,14 +928,35 @@ calc_weights <- calc_weights |>
   dplyr::mutate(dplyr::across(dplyr::all_of(med_vars), as_binary))
 
 ## ----Calculate Censoring Weights - Using SuperLearner Ensemble Method---------
+# Single-threaded math inside each worker
+Sys.setenv(
+  OPENBLAS_NUM_THREADS = "1",
+  OMP_NUM_THREADS = "1",
+  MKL_NUM_THREADS = "1"
+)
+
 #Set Seed for Reproducability
 RNGkind("L'Ecuyer-CMRG")
 seed <- 32284
 set.seed(seed)
 # 1. Cap workers to avoid heavy RAM/CPU thrashing on large core counts
-n_workers <- max(1L, min(6L, parallelly::availableCores() - 1L))
-future::plan(future::multisession, workers = n_workers)
+
 on.exit(future::plan(future::sequential), add = TRUE)
+
+slurm_cpus <- suppressWarnings(as.integer(Sys.getenv("SLURM_CPUS_PER_TASK")))
+detected_cores <- if (!is.na(slurm_cpus) && slurm_cpus > 0L) {
+  slurm_cpus
+} else {
+  parallelly::availableCores()
+}
+
+n_workers <- max(1L, min(6L, detected_cores - 1L))
+future::plan(future::multisession, workers = n_workers)
+
+message(sprintf(
+  "detected_cores=%d | SLURM_CPUS_PER_TASK='%s' | n_workers=%d | nbrOfWorkers=%d",
+  detected_cores, Sys.getenv("SLURM_CPUS_PER_TASK"), n_workers, future::nbrOfWorkers()
+))
 
 # 2. Explicit 5-fold stratified CV (add cluster_ids if patient-repeated rows exist)
 folds <- origami::make_folds(
@@ -959,7 +980,7 @@ lrnr_glmnet_lasso <- make_learner(Lrnr_glmnet, alpha = 1, nfolds = 5)
 lrnr_glmnet_ridge <- make_learner(Lrnr_glmnet, alpha = 0, nfolds = 5)
 lrnr_glmnet_enet  <- make_learner(Lrnr_glmnet, alpha = 0.5, nfolds = 5)
 lrnr_rf           <- make_learner(Lrnr_ranger, num.trees = 300, min.node.size = 15, num.threads = 1, seed = seed)
-lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist", seed = seed)
+lrnr_xgb_shallow  <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 3, eta = 0.05, tree_method = "hist", seed = seed, nthread=1)
 lrnr_xgb_deep <- make_learner(Lrnr_xgboost, nrounds = 150, max_depth = 6, eta = 0.03, min_child_weight = 15,
   subsample = 0.8,
   colsample_bytree = 0.8,

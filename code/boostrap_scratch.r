@@ -1,8 +1,8 @@
 #------------------------------------------------------------------
 ### Boostrapped Standard Errors and Confidence Intervals
 #------------------------------------------------------------------
-
-B_BOOT <- 5L      # Increase to 500L for final manuscript CIs
+data.table::setDTthreads(1L)
+B_BOOT <- 10L      # Increase to 500L for final manuscript CIs
 M_BOOT <- 1L        # Imputations per bootstrap replicate
 BOOT_SEED <- 32284L
 
@@ -127,6 +127,12 @@ log_file <- file.path(log_dir, "boot_progress.log")
 unlink(log_file)
 
 run_one_boot_mi <- function(b) {
+  Sys.setenv(
+  OPENBLAS_NUM_THREADS = "1",
+  OMP_NUM_THREADS = "1",
+  MKL_NUM_THREADS = "1"
+)
+  data.table::setDTthreads(1L)
     cat(sprintf("[%s] started boot %d\n", Sys.time(), b),
       file = log_file, append = TRUE)
   # Cluster bootstrap with unique boot_id per draw
@@ -178,7 +184,7 @@ run_one_boot_mi <- function(b) {
       dplyr::mutate(.imp = k)
   })
 
-  rep_res |>
+  out <- rep_res |>
     dplyr::summarise(
       boot_id = b,
       horizon_time_block = dplyr::first(horizon_time_block),
@@ -203,6 +209,11 @@ run_one_boot_mi <- function(b) {
 RNGkind("L'Ecuyer-CMRG")
 set.seed(BOOT_SEED)
 n_workers <- max(1L, min(6L, parallelly::availableCores() - 1L))
+Sys.setenv(
+  OPENBLAS_NUM_THREADS = "1",
+  OMP_NUM_THREADS = "1",
+  MKL_NUM_THREADS = "1"
+)
 future::plan(future::multisession, workers = n_workers)
 
 boot_horizon_raw <- future.apply::future_lapply(
@@ -246,3 +257,6 @@ final_horizon_results <- point_horizon_tbl_mice |>
 out_dir <- file.path(project_location, paste0(site, "_project_output"))
 saveRDS(boot_horizon_raw, file.path(out_dir, paste0(site, "_boot_mi_raw.rds")))
 readr::write_csv(final_horizon_results, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))
+
+#Turn Data Table Threads Back to Default
+data.table::setDTthreads(0L)
