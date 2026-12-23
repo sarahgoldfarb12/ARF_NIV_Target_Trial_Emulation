@@ -970,42 +970,58 @@ boot_horizon_raw <- future.apply::future_lapply(
 # ------------------------------------------------------------------
 boot_summary_curves <- boot_horizon_raw |>
   dplyr::summarise(
-    B_ok              = dplyr::n(),
-    se_surv_imc       = stats::sd(surv_imc),
-    se_surv_icu       = stats::sd(surv_icu),
-    se_risk_imc       = stats::sd(risk_imc),
-    se_risk_icu       = stats::sd(risk_icu),
-    se_rd_risk        = stats::sd(rd_risk),
-    se_log_rr         = stats::sd(log(rr_risk[is.finite(rr_risk) & rr_risk > 0]), na.rm = TRUE),
-    surv_imc_lci_pct  = stats::quantile(surv_imc, 0.025, names = FALSE),
-    surv_imc_uci_pct  = stats::quantile(surv_imc, 0.975, names = FALSE),
-    surv_icu_lci_pct  = stats::quantile(surv_icu, 0.025, names = FALSE),
-    surv_icu_uci_pct  = stats::quantile(surv_icu, 0.975, names = FALSE),
-    risk_imc_lci_pct  = stats::quantile(risk_imc, 0.025, names = FALSE),
-    risk_imc_uci_pct  = stats::quantile(risk_imc, 0.975, names = FALSE),
-    risk_icu_lci_pct  = stats::quantile(risk_icu, 0.025, names = FALSE),
-    risk_icu_uci_pct  = stats::quantile(risk_icu, 0.975, names = FALSE),
-    rd_lci_pct        = stats::quantile(rd_risk, 0.025, names = FALSE),
-    rd_uci_pct        = stats::quantile(rd_risk, 0.975, names = FALSE),
-    rr_lci_pct        = stats::quantile(rr_risk, 0.025, na.rm = TRUE, names = FALSE),
-    rr_uci_pct        = stats::quantile(rr_risk, 0.975, na.rm = TRUE, names = FALSE),
+    B_ok = dplyr::n_distinct(boot_id),
+
+    se_surv_imc = stats::sd(surv_imc, na.rm = TRUE),
+    se_surv_icu = stats::sd(surv_icu, na.rm = TRUE),
+    se_risk_imc = stats::sd(risk_imc, na.rm = TRUE),
+    se_risk_icu = stats::sd(risk_icu, na.rm = TRUE),
+    se_rd_risk  = stats::sd(rd_risk, na.rm = TRUE),
+    se_log_rr   = stats::sd(
+      log(rr_risk[is.finite(rr_risk) & rr_risk > 0]),
+      na.rm = TRUE
+    ),
+
+    surv_imc_lci_pct = stats::quantile(surv_imc, 0.025, na.rm = TRUE, names = FALSE),
+    surv_imc_uci_pct = stats::quantile(surv_imc, 0.975, na.rm = TRUE, names = FALSE),
+    surv_icu_lci_pct = stats::quantile(surv_icu, 0.025, na.rm = TRUE, names = FALSE),
+    surv_icu_uci_pct = stats::quantile(surv_icu, 0.975, na.rm = TRUE, names = FALSE),
+    risk_imc_lci_pct = stats::quantile(risk_imc, 0.025, na.rm = TRUE, names = FALSE),
+    risk_imc_uci_pct = stats::quantile(risk_imc, 0.975, na.rm = TRUE, names = FALSE),
+    risk_icu_lci_pct = stats::quantile(risk_icu, 0.025, na.rm = TRUE, names = FALSE),
+    risk_icu_uci_pct = stats::quantile(risk_icu, 0.975, na.rm = TRUE, names = FALSE),
+    rd_lci_pct = stats::quantile(rd_risk, 0.025, na.rm = TRUE, names = FALSE),
+    rd_uci_pct = stats::quantile(rd_risk, 0.975, na.rm = TRUE, names = FALSE),
+    rr_lci_pct = stats::quantile(rr_risk, 0.025, na.rm = TRUE, names = FALSE),
+    rr_uci_pct = stats::quantile(rr_risk, 0.975, na.rm = TRUE, names = FALSE),
     .by = c(outcome, time_block)
   )
 
-boot_summary <- boot_summary_surves |>
-  filter(time_block=='')
-
 final_time_block_risks <- point_curves_tbl_mice |>
-  dplyr::left_join(boot_summary_curves, by = c("outcome", "time_block")) 
+  dplyr::left_join(
+    boot_summary_curves,
+    by = c("outcome", "time_block")
+  )
 
 out_dir <- file.path(project_location, paste0(site, "_project_output"))
-saveRDS(boot_horizon_raw, file.path(out_dir, paste0(site, "_boot_mi_raw.rds")))
-readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final_curves_boot_mi.csv")))
 
-#Now Just for Maximum Time Block
-final_horizon_boot_mi = final_time_block_risks |> filter(time_block==max(time_block))
-readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))
+saveRDS(
+  boot_horizon_raw,
+  file.path(out_dir, paste0(site, "_boot_mi_raw.rds"))
+)
 
+readr::write_csv(
+  final_time_block_risks,
+  file.path(out_dir, paste0(site, "_final_curves_boot_mi.csv"))
+)
+
+final_horizon_boot_mi <- final_time_block_risks |>
+  dplyr::filter(time_block == max(time_block), .by = outcome)
+
+readr::write_csv(
+  final_horizon_boot_mi,
+  file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv"))
+)
 #'
 ##----SENSITIVITY APPROACH-Commplete Cases_____________________________________
 
