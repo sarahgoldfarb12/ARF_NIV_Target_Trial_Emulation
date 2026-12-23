@@ -787,7 +787,7 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
 # ------------------------------------------------------------------
 log_dir <- file.path(project_location, "log")
 dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
-log_file <- file.path(log_dir, "boot_progress.log")
+log_file <- file.path(log_dir, "boot_mi_progress.log")
 unlink(log_file)
 
 run_one_boot_mi <- function(b) {
@@ -954,9 +954,6 @@ readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final
 final_horizon_boot_mi = final_time_block_risks |> filter(time_block==max(time_block))
 readr::write_csv(final_time_block_risks, file.path(out_dir, paste0(site, "_final_horizon_boot_mi.csv")))
 
-#Turn Data Table Threads Back to Default
-data.table::setDTthreads(0L)
-
 #'
 ##----SENSITIVITY APPROACH-Commplete Cases_____________________________________
 
@@ -1016,7 +1013,20 @@ resample_clusters <- function(df, patient_col) {
   })
 }
 
+log_dir <- file.path(project_location, "log")
+dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
+log_file <- file.path(log_dir, "boot_progress_complete_case.log")
+unlink(log_file)
+
 run_cc_bootstrap <- function(b) {
+  Sys.setenv(
+  OPENBLAS_NUM_THREADS = "1",
+  OMP_NUM_THREADS = "1",
+  MKL_NUM_THREADS = "1"
+)
+  data.table::setDTthreads(1L)
+    cat(sprintf("[%s] started boot %d\n", Sys.time(), b),
+      file = log_file, append = TRUE)
   tryCatch({
     boot_df <- resample_clusters(analytic_df, patient_col)
     boot_outcome_dfs <- prepare_outcome_slices(boot_df)
@@ -1041,6 +1051,11 @@ run_cc_bootstrap <- function(b) {
       }
     ) |>
       dplyr::mutate(boot = b, .before = 1)
+
+         cat(sprintf("[%s] finished boot %d\n", Sys.time(), b),
+        file = log_file, append = TRUE)
+
+    result
   }, error = function(e) {
     message(sprintf(
       "Complete-case bootstrap replicate %d failed: %s",
@@ -1059,8 +1074,6 @@ boot_cc_list <- future.apply::future_lapply(
 )
 
 boot_cc_results <- dplyr::bind_rows(boot_cc_list)
-
-future::plan(future::sequential)
 
 boot_cc_ci <- boot_cc_results |>
   dplyr::group_by(outcome) |>
@@ -1099,7 +1112,8 @@ write_csv(analytic_df, paste0(project_location, '/private_tables/analyzed_df.csv
 
 future::plan(future::sequential)
 
-
+#Turn Data Table Threads Back to Default
+data.table::setDTthreads(0L)
 
 
 
