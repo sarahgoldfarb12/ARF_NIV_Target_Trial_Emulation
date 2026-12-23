@@ -771,6 +771,7 @@ fit_dh_gcomp_boot <- function(fit_dt, outcome, time_grid, weight_col = "trimmed_
   tibble::tibble(
     outcome = outcome,
     horizon_time_block = max(time_grid),
+    time_block = time_grid,
     surv_imc = surv_imc,
     surv_icu = surv_icu,
     risk_imc = risk_imc,
