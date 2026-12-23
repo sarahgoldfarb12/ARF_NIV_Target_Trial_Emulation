@@ -71,6 +71,15 @@ if (!dir.exists(paste0(project_location, "/", site, "_project_output/graphs"))) 
       dir.create(paste0(project_location,"/", site, "_project_output/graphs"))
 }
 
+#'
+##----Log File-----------------------------------------------------------------------
+log_dir <- file.path(project_location, "log")
+dir.create(log_dir, recursive = TRUE, showWarnings = FALSE)
+
+run_log_file <- file.path(log_dir, paste0(site, "05_outcome_analysis.log"))
+cat(sprintf("[%s] Analysis started\n", Sys.time()),
+    file = run_log_file, append = TRUE)
+
 #' 
 ## ----Load in Functions-------------------------------------------------------------
 source(paste0(project_location, '/code/utils/table_functions.r'))
@@ -379,18 +388,34 @@ prepare_outcome_slices <- function(df, max_fu = MAX_FU, outcomes = outcomes_vect
 # See: Noah Greifer: https://ngreifer.github.io/WeightIt/articles/estimating-effects.html
 # Justification for Using Fixed Weights with SuperLeaner and then bootstrap: PMID28219110
 
-fit_discrete_hazard_gcomp <- function( 
+fit_discrete_hazard_gcomp <- function(
     fit_df,
     outcome,
     covars,
     time_grid,
     weight_col = "trimmed_block_ipcw",
-    keep_fit=FALSE
+    keep_fit = FALSE
 ) {
+  # Validate and prepare the time grid
+  time_grid <- sort(unique(time_grid))
+  if (length(time_grid) == 0L || all(is.na(time_grid))) {
+    stop("`time_grid` must contain at least one non-missing time point.")
+  }
+  time_grid <- time_grid[!is.na(time_grid)]
 
-  #Build Model Formula
+  required_cols <- unique(c(
+    outcome, covars, "hospital_block_id", "icu_arm",
+    "time_block", "time_block2", weight_col
+  ))
+  missing_cols <- setdiff(required_cols, names(fit_df))
+  if (length(missing_cols) > 0L) {
+    stop("Missing required columns in `fit_df`: ",
+         paste(missing_cols, collapse = ", "))
+  }
+
+  # Fit weighted pooled logistic model
   rhs <- paste(unique(covars), collapse = " + ")
-  fml <- stats::as.formula(paste0(outcome, " ~ ", rhs))
+  fml <- stats::as.formula(paste(outcome, "~", rhs))
 
   fit <- stats::glm(
     formula = fml,
@@ -399,52 +424,78 @@ fit_discrete_hazard_gcomp <- function(
     weights = fit_df[[weight_col]]
   )
 
-  # 2. Standardized g-computation survival & cumulative risk curves
+  # One baseline row per hospital_block_id, matching the original function
+  min_t <- min(fit_df$time_block, na.rm = TRUE)
+
   base_df <- fit_df |>
-    dplyr::filter(time_block == min(time_block, na.rm = TRUE)) |>
-    dplyr::arrange(hospital_block_id, icu_arm) |>
-    dplyr::distinct(hospital_block_id, .keep_all = TRUE) |>
-    dplyr::select(dplyr::all_of(unique(c(covars, "hospital_block_id", weight_col)))) |>
-    dplyr::select(-dplyr::any_of(c("icu_arm", "time_block", "time_block2", weight_col)))
+    dplyr::filter(.data$time_block == min_t) |>
+    dplyr::arrange(.data$hospital_block_id, .data$icu_arm) |>
+    dplyr::distinct(.data$hospital_block_id, .keep_all = TRUE)
 
-  grid <- tidyr::crossing(
-    base_df,
-    time_block = sort(unique(time_grid))
+  if (nrow(base_df) == 0L) {
+    stop("No baseline rows found at the minimum `time_block`.")
+  }
+
+  # Set treatment and time to zero to get each patient's baseline linear
+  # predictor. This fast calculation requires additive treatment/time terms:
+  # no treatment-by-time or other interactions involving these variables.
+  base_df$icu_arm <- 0L
+  base_df$time_block <- 0
+  base_df$time_block2 <- 0
+
+  eta0 <- as.numeric(stats::predict(fit, newdata = base_df, type = "link"))
+
+  # Retrieve coefficients, treating aliased/unavailable coefficients as zero.
+  coefs <- stats::coef(fit)
+  get_coef <- function(name) {
+    value <- coefs[name]
+    if (length(value) == 0L || is.na(value)) 0 else unname(value)
+  }
+
+  beta_arm <- get_coef("icu_arm")
+  beta_t1  <- get_coef("time_block")
+  beta_t2  <- get_coef("time_block2")
+
+  # Accumulate individual survival over the requested time intervals
+  t_eff <- beta_t1 * time_grid + beta_t2 * time_grid^2
+
+  surv_imc <- numeric(length(time_grid))
+  surv_icu <- numeric(length(time_grid))
+
+  s0 <- rep(1, length(eta0))
+  s1 <- rep(1, length(eta0))
+
+  for (j in seq_along(time_grid)) {
+    s0 <- s0 * (1 - stats::plogis(eta0 + t_eff[j]))
+    s1 <- s1 * (1 - stats::plogis(eta0 + beta_arm + t_eff[j]))
+
+    surv_imc[j] <- mean(s0, na.rm = TRUE)
+    surv_icu[j] <- mean(s1, na.rm = TRUE)
+  }
+
+  curves <- tibble::tibble(
+    outcome = outcome,
+    time_block = time_grid,
+    surv_imc = surv_imc,
+    surv_icu = surv_icu,
+    risk_imc = 1 - surv_imc,
+    risk_icu = 1 - surv_icu
   ) |>
-    dplyr::mutate(time_block2 = time_block^2)
-
-  h0 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 0L), type = "response")
-  h1 <- stats::predict(fit, newdata = dplyr::mutate(grid, icu_arm = 1L), type = "response")
-
-  curves <- grid |>
     dplyr::mutate(
-      outcome = outcome,
-      h0 = h0,
-      h1 = h1
-    ) |>
-    dplyr::arrange(hospital_block_id, time_block) |>
-    dplyr::mutate(
-      s0_i = cumprod(1 - h0),
-      s1_i = cumprod(1 - h1),
-      .by = hospital_block_id
-    ) |>
-    dplyr::summarise(
-      outcome = dplyr::first(outcome),
-      surv_imc = mean(s0_i, na.rm = TRUE),
-      surv_icu = mean(s1_i, na.rm = TRUE),
-      risk_imc = 1 - surv_imc,
-      risk_icu = 1 - surv_icu,
       rd_risk = risk_icu - risk_imc,
-      rr_risk = risk_icu / risk_imc,
-      .by = c(outcome, time_block)
+      rr_risk = dplyr::if_else(
+        risk_imc > 0,
+        risk_icu / risk_imc,
+        NA_real_
+      )
     )
 
-  horizon_t <- max(curves$time_block)
-  horizon_row <- curves |> dplyr::filter(time_block == horizon_t)
+  horizon_idx <- which.max(curves$time_block)
+  horizon_row <- curves[horizon_idx, ]
 
   horizon_summary <- tibble::tibble(
     outcome = outcome,
-    horizon_time_block = horizon_t,
+    horizon_time_block = horizon_row$time_block,
     surv_imc = horizon_row$surv_imc,
     surv_icu = horizon_row$surv_icu,
     risk_imc = horizon_row$risk_imc,
@@ -457,12 +508,13 @@ fit_discrete_hazard_gcomp <- function(
     horizon_summary = horizon_summary,
     curves = curves
   )
+
   if (keep_fit) {
     out$fit <- fit
   }
+
   out
 }
-
 
 #Audit the Sample Size for Each Model
 audit_glm_complete_case <- function(fit, raw_df, patient_col = "hospital_block_id", cluster_col = "hospital_block_id") {
@@ -1116,5 +1168,7 @@ future::plan(future::sequential)
 data.table::setDTthreads(0L)
 
 
-
+#Close Log File
+cat(sprintf("[%s] Analysis finished\n", Sys.time()),
+    file = run_log_file, append = TRUE)
 
